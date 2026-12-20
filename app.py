@@ -938,6 +938,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "same-origin")
         for k, v in (headers or {}).items(): self.send_header(k, v)
         self.end_headers(); self.wfile.write(data)
+    def send_bytes(self, data, content_type="application/octet-stream", status=200):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers(); self.wfile.write(data)
     def redirect(self, to, headers=None):
         self.send_response(303); self.send_header("Location", to)
         for k, v in (headers or {}).items(): self.send_header(k, v)
@@ -976,6 +982,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/autores": return self.send_html(page_authors(conn))
             if path == "/podcasts": return self.send_html(page_podcasts(conn))
             if path == "/busca": return self.send_html(page_search(conn, q))
+            if path == "/404ee7fc8aac4b4eec19dede2bdaf499.txt":
+                return self.send_bytes(b"404ee7fc8aac4b4eec19dede2bdaf499", "text/plain")
             if path == "/apoiar": return self.send_html(page_support())
             if path == "/contribuir": return self.send_html(page_contribute(conn))
             if path == "/contribuir/podcast": return self.send_html(page_contribute_podcast())
