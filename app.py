@@ -380,7 +380,7 @@ document.addEventListener('DOMContentLoaded',()=>{
 
 def layout(title, body, description="Biblioteca digital comunitária, open source e de acesso livre. Conhecimento não deve encontrar barreiras."):
     return f"""<!DOCTYPE html><html lang="pt-BR" data-theme="dark"><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta charset="utf-8"><meta name="google-site-verification" content="E5j9V6twp-qjf8rFrfzpKrZuodLnR99mxchCqYVMGsw"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{esc(title)} · Partedemin Archiver</title>
 <meta name="description" content="{esc(description)}">
 <meta property="og:title" content="{esc(title)} · Partedemin Archiver">
