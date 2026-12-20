@@ -1,0 +1,5 @@
+partedemin.db
+.secret_key
+ADMIN_CREDENTIALS.txt
+uploads/
+__pycache__/
