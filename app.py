@@ -219,7 +219,7 @@ def init_db():
             print(f"[admin] senha gerada e salva em {cred}")
         conn.execute("INSERT INTO administrators(username,password_hash,created_at) VALUES(?,?,?)",
                      ("admin", hash_password(pw), int(time.time())))
-    if not conn.execute("SELECT 1 FROM books LIMIT 1").fetchone():
+    if False:  # acervo comeca vazio; livros de teste removidos a pedido do Kaleb
         for title, author, cat, year, lang, syn, fname in SEED_BOOKS:
             src = BASE / "seed_data" / fname
             if not src.exists(): continue
@@ -325,32 +325,34 @@ footer{border-top:1px solid var(--border);margin-top:60px;padding:36px 0;color:v
 
 /* celular: tudo menor, sem zoom exagerado */
 @media(max-width:760px){
- body{font-size:15px}
- .wrap{padding:0 14px}
- header.site{padding:14px 0 10px}
- .brand{font-size:22px}
- .brand small{font-size:9px;letter-spacing:.28em}
- nav.main{gap:14px;margin-top:10px;flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px}
- nav.main a{font-size:14px;white-space:nowrap}
- .searchbar{margin-top:10px;gap:6px}
- .searchbar input{padding:9px 10px;font-size:14px}
- .searchbar button,.searchbar .btn{padding:9px 12px;font-size:14px}
- h1{font-size:34px}
- h2{font-size:21px;margin:28px 0 12px}
- .hero{padding:34px 0 26px}
- .hero p{font-size:16px}
- .filters{grid-template-columns:1fr 1fr;gap:8px}
- .filters select,.filters input{padding:8px;font-size:13px}
- .btn{padding:8px 14px;font-size:14px}
- .grid{grid-template-columns:repeat(2,1fr);gap:18px 12px}
- .card h3{font-size:16px}
- .card p{font-size:13px}
- .cats{gap:8px 14px}
- .cats a{font-size:14px}
- .stats{grid-template-columns:repeat(2,1fr);gap:14px}
- .stats b{font-size:24px}
+ body{font-size:14px;line-height:1.5}
+ .wrap{padding:0 12px}
+ .nav{gap:10px;padding:10px 0}
+ .logo{font-size:19px}
+ .logo small{font-size:8px;letter-spacing:.34em}
+ .nav nav{gap:13px;font-size:13.5px;flex-wrap:nowrap;overflow-x:auto;max-width:100%;padding-bottom:2px}
+ .nav nav a{white-space:nowrap}
+ .search{margin-left:0;width:100%;gap:6px}
+ .search input{flex:1;padding:8px 10px;font-size:14px;min-width:0}
+ .btn{padding:8px 13px;font-size:13.5px}
+ .btn.small{padding:8px 11px}
+ .hero{padding:28px 0 20px}
+ .hero h1,h1{font-size:30px}
+ .hero p{font-size:15px}
+ h2{font-size:19px;margin:24px 0 10px}
+ .filters{grid-template-columns:1fr 1fr;gap:7px}
+ .filters select,.filters input{padding:7px;font-size:12.5px;width:100%}
+ .grid{grid-template-columns:repeat(2,1fr);gap:16px 11px}
+ .card h3{font-size:15px}
+ .card .meta{font-size:12px}
+ .chips{gap:7px}
+ .chip{font-size:12.5px;padding:5px 10px}
+ .stats{grid-template-columns:repeat(2,1fr);gap:12px}
+ .stat b{font-size:22px}
+ .support{grid-template-columns:1fr}
+ .support img{max-width:240px}
  input,select,textarea{font-size:16px}
- footer.site{font-size:13px}
+ footer{font-size:12.5px}
 }
 """
 
@@ -390,7 +392,7 @@ def layout(title, body, description="Biblioteca digital comunitária, open sourc
 <nav aria-label="Principal">
 <a href="/explorar">Explorar</a><a href="/livros">Livros</a>
 <a href="/podcasts">Podcasts</a><a href="/autores">Autores</a>
-<a href="/contribuir">Contribuir</a></nav>
+<a href="/contribuir">Enviar obra</a><a href="/apoiar">Contribuir</a></nav>
 <form class="search" action="/busca" method="get" role="search">
 <label class="sr" for="global-q">Pesquisar no acervo</label>
 <input id="global-q" name="q" type="search" placeholder="Buscar título, autor, podcast…" autocomplete="off">
@@ -402,8 +404,8 @@ def layout(title, body, description="Biblioteca digital comunitária, open sourc
 <p><b>Partedemin Archiver</b> — Conhecimento não deve encontrar barreiras.</p>
 <p>Biblioteca comunitária de obras em domínio público ou sob licença que permite distribuição.
 Encontrou algo sem autorização? Use o botão “Denunciar” na página da obra.</p>
-<p><a href="/contribuir">Compartilhar uma obra</a> · <a href="/livros">Livros</a> ·
-<a href="/podcasts">Podcasts</a> · <a href="/autores">Autores</a> · <a href="/#apoiar">Apoiar o arquivo</a></p>
+<p><a href="/contribuir">Enviar uma obra</a> · <a href="/livros">Livros</a> ·
+<a href="/podcasts">Podcasts</a> · <a href="/autores">Autores</a> · <a href="/apoiar">Contribuir para manter o site de pé</a></p>
 </div></footer><script src="/static/app.js"></script></body></html>"""
 
 BOOK_SELECT = """SELECT b.*, a.name AS author_name, a.slug AS author_slug,
@@ -432,7 +434,7 @@ def podcast_card(p):
 def stats_html(conn):
     s = {
         "Livros no acervo": conn.execute("SELECT COUNT(*) c FROM books").fetchone()["c"],
-        "Autores": conn.execute("SELECT COUNT(*) c FROM authors").fetchone()["c"],
+        "Autores": conn.execute("SELECT COUNT(DISTINCT author_id) c FROM books").fetchone()["c"],
         "Podcasts": conn.execute("SELECT COUNT(*) c FROM podcasts").fetchone()["c"],
         "Episódios": conn.execute("SELECT COUNT(*) c FROM podcast_episodes").fetchone()["c"],
         "Downloads": conn.execute("SELECT COALESCE(SUM(downloads),0) c FROM books").fetchone()["c"]
@@ -452,7 +454,7 @@ def page_home(conn):
         LEFT JOIN podcast_episodes e ON e.podcast_id=p.id
         GROUP BY p.id ORDER BY p.created_at DESC LIMIT 6""").fetchall()
     authors = conn.execute("""SELECT a.*, COUNT(b.id) n FROM authors a
-        LEFT JOIN books b ON b.author_id=a.id GROUP BY a.id
+        JOIN books b ON b.author_id=a.id GROUP BY a.id
         ORDER BY n DESC, a.name LIMIT 8""").fetchall()
     body = f"""
 <div class="hero"><div class="kicker">BIBLIOTECA LIVRE · ARQUIVO COLETIVO</div>
@@ -461,9 +463,9 @@ def page_home(conn):
 coletivamente para que nenhuma obra desapareça — sem conta, sem paywall,
 sem pedir permissão para conhecer.</p>
 <div class="actions"><a class="btn" href="/livros">Explorar biblioteca</a>
-<a class="btn ghost" href="/contribuir">Compartilhar uma obra</a></div></div>
+<a class="btn ghost" href="/contribuir">Enviar uma obra</a></div></div>
 <section><h2>Recém-adicionados <a class="more" href="/livros">ver todos →</a></h2>
-<div class="grid">{''.join(book_card(b) for b in recent) or '<p class="empty">Nenhum livro ainda. Seja a primeira pessoa a contribuir.</p>'}</div></section>
+<div class="grid">{''.join(book_card(b) for b in recent) or '<p class="empty">Nenhum livro ainda. Seja a primeira pessoa a enviar uma obra.</p>'}</div></section>
 <section><h2>Populares</h2>
 <div class="grid">{''.join(book_card(b) for b in popular)}</div></section>
 <section><h2>Categorias em destaque</h2><div class="chips">
@@ -482,10 +484,32 @@ sem pedir permissão para conhecer.</p>
 hospedagem do site custa todo mês. Se este arquivo te ajudou, contribua com
 qualquer valor pelo Pix — qualquer valor ajuda a manter a biblioteca no ar,
 preservando obras para quem vem depois.</p>
-<p style="font-family:monospace;font-size:.85rem;color:var(--muted)">Aponte a câmera do celular para o QR Code ao lado.</p>
+<p style="font-family:monospace;font-size:.85rem;color:var(--muted)">Aponte a câmera para o QR Code ou use a chave Pix <b>kelviskaleb2@gmail.com</b>. <a href="/apoiar" style="color:var(--accent)">Página de contribuição →</a></p>
 </div><img src="/static/pix-qr.jpg" alt="QR Code Pix para contribuir com a hospedagem do Partedemin Archiver">
 </div></section>"""
     return layout("Preservar também é resistir", body)
+
+def page_support():
+    body = """<section><div class="kicker">APOIO · PIX</div>
+<h1 style="font-size:clamp(30px,6vw,52px)">Contribuir para deixar o site em pé</h1>
+<p style="color:var(--muted);max-width:680px">O Partedemin Archiver é livre para quem lê:
+sem conta, sem paywall, sem anúncio. Mas a hospedagem do site custa todo mês, e é
+a contribuição de quem usa que mantém a biblioteca no ar, preservando obras para
+quem vem depois.</p>
+<p style="max-width:680px"><b>Qualquer valor vale.</b> Dois reais, cinco, o que couber
+no seu bolso — cada contribuição ajuda a pagar a hospedagem e deixar o arquivo de pé.</p>
+<div class="support" style="margin-top:26px"><div>
+<h2 style="margin-top:0">Chave Pix</h2>
+<p style="font-family:monospace;font-size:1.05rem;word-break:break-all" id="pixkey">kelviskaleb2@gmail.com</p>
+<button class="btn" type="button" onclick="navigator.clipboard&&navigator.clipboard.writeText('kelviskaleb2@gmail.com');this.textContent='Chave copiada ✓'">Copiar chave Pix</button>
+<p style="color:var(--muted);margin-top:18px">Favorecido: Kelvis Kaleb da Conceição.<br>
+Ou aponte a câmera do celular para o QR Code ao lado.</p>
+<p style="color:var(--muted)">Quer ajudar de outro jeito? <a href="/contribuir" style="color:var(--accent)">Envie uma obra para o arquivo →</a></p>
+</div><img src="/static/pix-qr.jpg" alt="QR Code Pix para contribuir com a hospedagem do Partedemin Archiver">
+</div></section>"""
+    return layout("Contribuir para deixar o site em pé", body,
+                  "Contribua com qualquer valor pelo Pix e ajude a manter o Partedemin Archiver no ar.")
+
 
 def page_books(conn, q):
     where, params = [], []
@@ -571,7 +595,7 @@ def page_book(conn, slug):
 
 def page_authors(conn):
     authors = conn.execute("""SELECT a.*, COUNT(b.id) n FROM authors a
-        LEFT JOIN books b ON b.author_id=a.id GROUP BY a.id ORDER BY a.name""").fetchall()
+        JOIN books b ON b.author_id=a.id GROUP BY a.id ORDER BY a.name""").fetchall()
     body = f"""<section><h2>Autores</h2><div class="grid">
 {''.join(f'''<article class="card"><div class="body">
 <h3><a href="/autores/{a['slug']}">{esc(a['name'])}</a></h3>
@@ -695,7 +719,7 @@ def page_search(conn, q):
 
 def page_contribute(conn, msg="", error=False):
     cats = [r["name"] for r in conn.execute("SELECT name FROM categories ORDER BY name")]
-    body = f"""<section><h2>Contribuir com o arquivo</h2>
+    body = f"""<section><h2>Enviar uma obra para o arquivo</h2>
 <p style="color:var(--muted);max-width:680px">Sem conta, sem fila de aprovação:
 preencheu, publicou. Só envie obras em domínio público ou sob licença que
 permita a distribuição gratuita.</p>
@@ -722,9 +746,9 @@ permita a distribuição gratuita.</p>
 ou sob licença que permite a distribuição gratuita.</span></label>
 <button class="btn" type="submit">Publicar na biblioteca</button>
 </form>
-<p style="margin-top:28px">Quer publicar áudio? <a href="/contribuir/podcast" style="color:var(--accent)">Contribuir com um podcast →</a></p>
+<p style="margin-top:28px">Quer publicar áudio? <a href="/contribuir/podcast" style="color:var(--accent)">Enviar um podcast →</a></p>
 </section>"""
-    return layout("Contribuir com o arquivo", body)
+    return layout("Enviar uma obra", body)
 
 def page_contribute_podcast(msg="", error=False):
     body = f"""<section><h2>Publicar um podcast</h2>
@@ -952,6 +976,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/autores": return self.send_html(page_authors(conn))
             if path == "/podcasts": return self.send_html(page_podcasts(conn))
             if path == "/busca": return self.send_html(page_search(conn, q))
+            if path == "/apoiar": return self.send_html(page_support())
             if path == "/contribuir": return self.send_html(page_contribute(conn))
             if path == "/contribuir/podcast": return self.send_html(page_contribute_podcast())
             if path == "/robots.txt":
