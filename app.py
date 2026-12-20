@@ -22,6 +22,7 @@ from pathlib import Path
 
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("DATA_DIR", BASE))
+DATA.mkdir(parents=True, exist_ok=True)
 UPLOADS = DATA / "uploads"
 DB_PATH = DATA / "partedemin.db"
 PORT = int(os.environ.get("PORT", "8000"))
@@ -34,10 +35,10 @@ if not SECRET:
         SECRET = secrets.token_hex(32)
         _sf.write_text(SECRET); _sf.chmod(0o600)
 
-MAX_BOOK = 50 * 1024 * 1024
-MAX_AUDIO = 150 * 1024 * 1024
+MAX_BOOK = 500 * 1024 * 1024
+MAX_AUDIO = 500 * 1024 * 1024
 MAX_IMAGE = 8 * 1024 * 1024
-BOOK_EXTS = {".pdf", ".epub", ".txt", ".mobi"}
+BOOK_EXTS = {".pdf", ".epub", ".txt", ".mobi", ".zip"}
 AUDIO_EXTS = {".mp3", ".ogg", ".wav", ".m4a"}
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 CATEGORIES = ["Ficção","Fantasia","Romance","Terror","Suspense","Mistério",
@@ -321,6 +322,36 @@ footer{border-top:1px solid var(--border);margin-top:60px;padding:36px 0;color:v
 .sr{position:absolute;left:-9999px}
 @media(max-width:760px){.detail{grid-template-columns:1fr}.detail img.cover{max-width:260px}
 .search{margin-left:0;width:100%}.form .row{grid-template-columns:1fr}.hero{padding:44px 0 26px}}
+
+/* celular: tudo menor, sem zoom exagerado */
+@media(max-width:760px){
+ body{font-size:15px}
+ .wrap{padding:0 14px}
+ header.site{padding:14px 0 10px}
+ .brand{font-size:22px}
+ .brand small{font-size:9px;letter-spacing:.28em}
+ nav.main{gap:14px;margin-top:10px;flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px}
+ nav.main a{font-size:14px;white-space:nowrap}
+ .searchbar{margin-top:10px;gap:6px}
+ .searchbar input{padding:9px 10px;font-size:14px}
+ .searchbar button,.searchbar .btn{padding:9px 12px;font-size:14px}
+ h1{font-size:34px}
+ h2{font-size:21px;margin:28px 0 12px}
+ .hero{padding:34px 0 26px}
+ .hero p{font-size:16px}
+ .filters{grid-template-columns:1fr 1fr;gap:8px}
+ .filters select,.filters input{padding:8px;font-size:13px}
+ .btn{padding:8px 14px;font-size:14px}
+ .grid{grid-template-columns:repeat(2,1fr);gap:18px 12px}
+ .card h3{font-size:16px}
+ .card p{font-size:13px}
+ .cats{gap:8px 14px}
+ .cats a{font-size:14px}
+ .stats{grid-template-columns:repeat(2,1fr);gap:14px}
+ .stats b{font-size:24px}
+ input,select,textarea{font-size:16px}
+ footer.site{font-size:13px}
+}
 """
 
 JS = """
@@ -684,8 +715,8 @@ permita a distribuição gratuita.</p>
 <div><label for="isbn">ISBN (opcional)</label><input id="isbn" name="isbn"></div></div>
 <label for="cover">Capa (JPG/PNG/WEBP, opcional — geramos uma se não enviar)</label>
 <input id="cover" name="cover" type="file" accept=".jpg,.jpeg,.png,.webp">
-<label for="bookfile">Arquivo do livro * (PDF, EPUB, TXT ou MOBI, até 50 MB)</label>
-<input id="bookfile" name="bookfile" type="file" accept=".pdf,.epub,.txt,.mobi" required>
+<label for="bookfile">Arquivo do livro * (PDF, EPUB, TXT, MOBI ou ZIP, até 500 MB)</label>
+<input id="bookfile" name="bookfile" type="file" accept=".pdf,.epub,.txt,.mobi,.zip" required>
 <label class="check"><input type="checkbox" name="declaration" required>
 <span>Declaro que possuo autorização ou que esta obra está em domínio público
 ou sob licença que permite a distribuição gratuita.</span></label>
@@ -709,7 +740,7 @@ def page_contribute_podcast(msg="", error=False):
 <div class="row"><div><label for="duration">Duração (ex.: 42 min)</label><input id="duration" name="duration"></div>
 <div><label for="external_url">Ou link autorizado do áudio</label><input id="external_url" name="external_url" type="url" placeholder="https://…"></div></div>
 <label for="cover">Capa (opcional)</label><input id="cover" name="cover" type="file" accept=".jpg,.jpeg,.png,.webp">
-<label for="audiofile">Arquivo de áudio (MP3, OGG, WAV ou M4A, até 150 MB)</label>
+<label for="audiofile">Arquivo de áudio (MP3, OGG, WAV ou M4A, até 500 MB)</label>
 <input id="audiofile" name="audiofile" type="file" accept=".mp3,.ogg,.wav,.m4a">
 <label class="check"><input type="checkbox" name="declaration" required>
 <span>Declaro que possuo autorização para distribuir este áudio gratuitamente.</span></label>
@@ -810,13 +841,13 @@ def page_admin_edit_book(conn, book_id, csrf):
 <div><label>ISBN</label><input name="isbn" value="{esc(b['isbn'])}"></div></div>
 <label>Substituir capa (opcional)</label><input name="cover" type="file" accept=".jpg,.jpeg,.png,.webp">
 <label>Adicionar/substituir arquivo do livro (opcional)</label>
-<input name="bookfile" type="file" accept=".pdf,.epub,.txt,.mobi">
+<input name="bookfile" type="file" accept=".pdf,.epub,.txt,.mobi,.zip">
 <button class="btn" type="submit" style="margin-top:18px">Salvar</button>
 <a class="btn ghost" href="/admin">Voltar</a></form></section>"""
     return layout("Editar livro", body)
 
 # ---------------------------------------------------------------- uploads
-MAGIC = {".pdf": [b"%PDF"], ".epub": [b"PK\x03\x04"], ".mobi": [b"BOOKMOBI"],
+MAGIC = {".pdf": [b"%PDF"], ".epub": [b"PK\x03\x04"], ".zip": [b"PK\x03\x04", b"PK\x05\x06"], ".mobi": [b"BOOKMOBI"],
          ".jpg": [b"\xff\xd8\xff"], ".jpeg": [b"\xff\xd8\xff"],
          ".png": [b"\x89PNG"], ".gif": [b"GIF8"],
          ".mp3": [b"ID3", b"\xff\xfb", b"\xff\xf3", b"\xff\xf2"],
