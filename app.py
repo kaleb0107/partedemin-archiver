@@ -177,6 +177,8 @@ def _serie_do_titulo(title):
 
 def linearizar_pdf(data):
     """Reorganiza o PDF p/ abrir rapido no leitor (qpdf)."""
+    if len(data) > 80 * 1024 * 1024:
+        return data  # grande demais: nao arrisca a memoria do servidor
     try:
         with tempfile.TemporaryDirectory() as td:
             src = Path(td) / 'in.pdf'; dst = Path(td) / 'out.pdf'
