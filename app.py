@@ -703,6 +703,14 @@ border:1px solid var(--border);padding:34px;background:var(--surface)}
 @media(max-width:760px){.support{grid-template-columns:1fr}}
 footer{border-top:1px solid var(--border);margin-top:60px;padding:36px 0;color:var(--muted);font-size:.92rem}
 .admin-table{width:100%;border-collapse:collapse;font-size:.94rem}
+
+.reader-bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px}
+.reader-title{flex:1;min-width:140px}
+.reader-nav{display:flex;align-items:center;gap:8px}
+.reader-progress{height:4px;background:var(--line,#333);border-radius:2px;margin-bottom:14px}
+.reader-progress #bar{height:100%;width:0;background:var(--accent);border-radius:2px;transition:width .2s}
+.reader-stage{text-align:center;cursor:pointer}
+.reader-stage canvas{max-width:100%;height:auto;box-shadow:0 4px 24px rgba(0,0,0,.45)}
 .admin-table td,.admin-table th{padding:10px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top}
 .sr{position:absolute;left:-9999px}
 @media(max-width:760px){.detail{grid-template-columns:1fr}.detail img.cover{max-width:260px}
@@ -953,7 +961,7 @@ def page_book(conn, slug):
     downloads = "".join(
         f'<p><a class="btn" href="/download/livro/{f["id"]}">↓ Baixar {esc(f["format"])}'
         f' <small>({human_size(f["size"])})</small></a>'
-        + (f' <a class="btn ghost" href="/arquivo/{f["id"]}" target="_blank">📖 Ler online</a>'
+        + (f' <a class="btn ghost" href="/ler/{b["slug"]}">📖 Ler online</a>'
            if f["format"] == "PDF" else "") + '</p>' for f in files) \
         or '<p class="notice error">Arquivo indisponível no momento.</p>'
     body = f"""
@@ -990,6 +998,82 @@ def page_authors(conn):
 </div></article>''' for a in authors) or '<p class="empty">Nenhum autor ainda.</p>'}
 </div></section>"""
     return layout("Autores", body)
+
+
+def page_reader(conn, slug):
+    b = conn.execute(BOOK_SELECT + " WHERE b.slug=?", (slug,)).fetchone()
+    if not b: return None
+    f = conn.execute("""SELECT f.* FROM book_files bf JOIN files f ON f.id=bf.file_id
+        WHERE bf.book_id=? AND bf.format='PDF' LIMIT 1""", (b["id"],)).fetchone()
+    if not f: return None
+    conn.execute("UPDATE books SET reads=reads+1 WHERE id=?", (b["id"],)); conn.commit()
+    body = f"""<section class="reader">
+<div class="reader-bar">
+<a class="btn small ghost" href="/livros/{b['slug']}">← Voltar</a>
+<strong class="reader-title">{esc(b['title'])}</strong>
+<span class="reader-nav">
+<button class="btn small ghost" id="prev">‹ Anterior</button>
+<span id="pagenum">…</span>
+<button class="btn small ghost" id="next">Próxima ›</button>
+<button class="btn small ghost" id="zoom">Zoom</button>
+</span></div>
+<div class="reader-progress"><div id="bar"></div></div>
+<div class="reader-stage" id="stage"><p class="muted" id="loading">Carregando a primeira página…</p>
+<canvas id="page"></canvas></div>
+<p class="muted" style="text-align:center">Toque nas bordas, arraste pro lado ou use as setas do teclado pra passar de página.</p>
+</section>
+<script src="/static/pdf.min.js"></script>
+<script>
+pdfjsLib.GlobalWorkerOptions.workerSrc =
+  "/static/pdf.worker.min.js";
+const slug = {json.dumps(slug)};
+let pdf = null, atual = parseInt(localStorage.getItem("leitura-" + slug) || "1"), zoom = 1, renderizando = false;
+const canvas = document.getElementById("page"), ctx = canvas.getContext("2d");
+async function mostrar(n) {{
+  if (!pdf || renderizando) return;
+  atual = Math.min(Math.max(1, n), pdf.numPages);
+  renderizando = true;
+  const page = await pdf.getPage(atual);
+  const base = page.getViewport({{scale: 1}});
+  const largura = Math.min(document.getElementById("stage").clientWidth - 8, 980) * zoom;
+  const vp = page.getViewport({{scale: (largura / base.width) * (window.devicePixelRatio || 1)}});
+  canvas.width = vp.width; canvas.height = vp.height;
+  canvas.style.width = (vp.width / (window.devicePixelRatio || 1)) + "px";
+  await page.render({{canvasContext: ctx, viewport: vp}}).promise;
+  document.getElementById("loading").style.display = "none";
+  document.getElementById("pagenum").textContent = atual + " / " + pdf.numPages;
+  document.getElementById("bar").style.width = (atual / pdf.numPages * 100) + "%";
+  localStorage.setItem("leitura-" + slug, atual);
+  renderizando = false;
+  if (atual < pdf.numPages) pdf.getPage(atual + 1);  // pré-carrega a próxima
+  window.scrollTo({{top: 0}});
+}}
+pdfjsLib.getDocument({{url: "/ler-arquivo/{f['id']}", rangeChunkSize: 262144}}).promise
+  .then(d => {{ pdf = d; mostrar(atual); }})
+  .catch(() => {{ document.getElementById("loading").textContent =
+    "Não consegui abrir o leitor. Tente baixar o PDF na página do livro."; }});
+document.getElementById("prev").onclick = () => mostrar(atual - 1);
+document.getElementById("next").onclick = () => mostrar(atual + 1);
+document.getElementById("zoom").onclick = () => {{ zoom = zoom >= 2 ? 1 : zoom + 0.5; mostrar(atual); }};
+document.addEventListener("keydown", e => {{
+  if (e.key === "ArrowRight" || e.key === " ") mostrar(atual + 1);
+  if (e.key === "ArrowLeft") mostrar(atual - 1);
+}});
+let x0 = null;
+const stage = document.getElementById("stage");
+stage.addEventListener("touchstart", e => x0 = e.touches[0].clientX, {{passive: true}});
+stage.addEventListener("touchend", e => {{
+  if (x0 === null) return;
+  const dx = e.changedTouches[0].clientX - x0; x0 = null;
+  if (Math.abs(dx) > 50) mostrar(atual + (dx < 0 ? 1 : -1));
+}}, {{passive: true}});
+stage.addEventListener("click", e => {{
+  const r = stage.getBoundingClientRect(), x = e.clientX - r.left;
+  if (x < r.width * 0.25) mostrar(atual - 1);
+  else if (x > r.width * 0.75) mostrar(atual + 1);
+}});
+</script>"""
+    return layout("Ler: " + b["title"], body)
 
 def page_author(conn, slug):
     a = conn.execute("SELECT * FROM authors WHERE slug=?", (slug,)).fetchone()
@@ -1455,7 +1539,7 @@ class Handler(BaseHTTPRequestHandler):
         conn = db()
         try:
             if not path.startswith(("/static", "/arquivo", "/api", "/admin",
-                                    "/download", "/capa", "/converter/baixar",
+                                    "/download", "/capa", "/ler-arquivo", "/converter/baixar",
                                     "/converter/ler", "/sitemap", "/robots")):
                 dia = time.strftime("%Y-%m-%d")
                 conn.execute("INSERT INTO visitas(dia,total) VALUES(?,1) "
@@ -1467,6 +1551,13 @@ class Handler(BaseHTTPRequestHandler):
                 qr = BASE / "assets" / "pix-qr.jpg"
                 if qr.exists():
                     return self.send_html(qr.read_bytes(), headers={"Content-Type": "image/jpeg"})
+                return self.not_found()
+            if path in ("/static/pdf.min.js", "/static/pdf.worker.min.js"):
+                fp = BASE / "assets" / path.rsplit("/", 1)[1]
+                if fp.exists():
+                    return self.send_html(fp.read_bytes(), headers={
+                        "Content-Type": "application/javascript",
+                        "Cache-Control": "public, max-age=604800"})
                 return self.not_found()
             if path == "/static/app.js":
                 return self.send_html(JS, headers={"Content-Type": "application/javascript; charset=utf-8"})
@@ -1554,6 +1645,12 @@ class Handler(BaseHTTPRequestHandler):
                 title, author = (b["title"], b["name"]) if b else (m.group(1).replace("-", " ").title(), "Partedemin")
                 return self.send_html(cover_svg(title, author),
                                       headers={"Content-Type": "image/svg+xml"})
+            m = re.match(r"^/ler/([\w-]+)$", path)
+            if m:
+                page = page_reader(conn, m.group(1))
+                return self.send_html(page) if page else self.not_found()
+            m = re.match(r"^/ler-arquivo/(\d+)$", path)
+            if m: return self.serve_reader_file(conn, int(m.group(1)))
             m = re.match(r"^/arquivo/(\d+)$", path)
             if m: return self.serve_file(conn, int(m.group(1)), download=False)
             m = re.match(r"^/download/(livro|episodio)/(\d+)$", path)
@@ -1593,6 +1690,42 @@ class Handler(BaseHTTPRequestHandler):
                 conn.execute("INSERT INTO downloads(file_id,episode_id,ip_hash,created_at) VALUES(?,?,?,?)",
                              (file_id, ep["id"], ip_hash, int(time.time())))
         conn.commit()
+
+    def serve_reader_file(self, conn, file_id):
+        """Entrega o PDF em pedaços (Range) pro leitor abrir sem baixar tudo."""
+        row = conn.execute("SELECT * FROM files WHERE id=?", (file_id,)).fetchone()
+        if not row or row["kind"] != "livro": return self.not_found()
+        rng = self.headers.get("Range", "")
+        if row["stored_name"].startswith("s3/") and S3_ON:
+            url = s3_presigned(row["stored_name"][3:], 3600, None, "application/pdf")
+            req = urllib.request.Request(url, headers={"Range": rng} if rng else {})
+            try:
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    data = r.read()
+                    self.send_response(r.status)
+                    self.send_header("Content-Type", "application/pdf")
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Length", str(len(data)))
+                    cr = r.headers.get("Content-Range")
+                    if cr: self.send_header("Content-Range", cr)
+                    self.end_headers(); self.wfile.write(data); return
+            except Exception:
+                return self.not_found()
+        fp = UPLOADS / "livros" / row["stored_name"]
+        if not fp.exists(): return self.not_found()
+        data = fp.read_bytes()
+        m = re.match(r"bytes=(\d+)-(\d*)", rng or "")
+        if m:
+            start = int(m.group(1)); end = int(m.group(2)) if m.group(2) else len(data) - 1
+            end = min(end, len(data) - 1); chunk = data[start:end + 1]
+            self.send_response(206)
+            self.send_header("Content-Type", "application/pdf")
+            self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(len(chunk)))
+            self.end_headers(); self.wfile.write(chunk); return
+        return self.send_html(data, headers={"Content-Type": "application/pdf",
+                                             "Accept-Ranges": "bytes"})
 
     def serve_file(self, conn, file_id, download, kind=None):
         row = conn.execute("SELECT * FROM files WHERE id=?", (file_id,)).fetchone()
