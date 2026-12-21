@@ -869,6 +869,15 @@ navigator.serviceWorker.addEventListener('message',function(e){{
   if(e.data&&e.data.tipo==='envio-concluido')
     toast('✅ "'+e.data.titulo+'" foi enviada e já está na biblioteca!',e.data.url);
 }});
+abrirDB().then(function(db){{
+  var q=db.transaction('fila').objectStore('fila').getAll();
+  q.onsuccess=function(){{
+    if(q.result.length){{
+      toast('📚 '+q.result.length+' envio(s) em segundo plano na fila: '
+        +q.result.map(function(i){{return i.titulo;}}).join(', '));
+      navigator.serviceWorker.ready.then(function(reg){{
+        if(reg.active) reg.active.postMessage({{tipo:'processar-agora'}});}});
+    }}}};}}).catch(function(){{}});
 function abrirDB(){{return new Promise(function(res,rej){{
   var r=indexedDB.open('partedemin-envios',1);
   r.onupgradeneeded=function(){{r.result.createObjectStore('fila',{{keyPath:'id'}});}};
