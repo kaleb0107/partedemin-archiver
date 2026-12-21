@@ -2289,6 +2289,7 @@ class Handler(BaseHTTPRequestHandler):
             resultado=(token, titulo + ".pdf", paginas, destino.stat().st_size)))
 
     def handle_book_upload(self, conn, f, files):
+        _limpar_conversoes()
         title, author = f.get("title", "")[:200], f.get("author", "")[:120]
         token = f.get("convertido", "")
         capa_convertida = None
@@ -2523,9 +2524,34 @@ class Handler(BaseHTTPRequestHandler):
         conn.commit()
         return self.redirect("/admin?msg=Livro+atualizado.")
 
+
+def _faxina_periodica():
+    """A cada 10 min: limpa temporarios p/ o volume nunca entupir."""
+    import shutil as _sh
+    while True:
+        try:
+            _limpar_conversoes()
+            cache = DATA / "kindle"
+            if cache.exists():
+                arquivos = sorted(cache.iterdir(), key=lambda f: f.stat().st_mtime, reverse=True)
+                total = 0
+                for fp in arquivos:
+                    total += fp.stat().st_size
+                    if total > 80 * 1024 * 1024:
+                        fp.unlink(missing_ok=True)
+            if _sh.disk_usage(str(DATA)).free < 120 * 1024 * 1024:
+                for pasta in (CONV_DIR, DATA / "kindle"):
+                    if pasta.exists():
+                        for fp in pasta.iterdir():
+                            fp.unlink(missing_ok=True)
+        except Exception:
+            pass
+        time.sleep(600)
+
 def main():
     init_db()
     threading.Thread(target=_backup_diario, daemon=True).start()
+    threading.Thread(target=_faxina_periodica, daemon=True).start()
     print(f"Partedemin Archiver em http://localhost:{PORT}")
     print("Conhecimento não deve encontrar barreiras.")
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
