@@ -2112,6 +2112,9 @@ class Handler(BaseHTTPRequestHandler):
                     token = ""
                 return self.send_html(page_contribute(conn, convertido=token, titulo=titulo))
             if path == "/contribuir/podcast": return self.send_html(page_contribute_podcast())
+            if path in ("/.well-known/security.txt", "/security.txt"):
+                return self.send_html("Contact: mailto:kelviskaleb2@gmail.com\nPreferred-Languages: pt, en\n",
+                                      headers={"Content-Type": "text/plain"})
             if path == "/robots.txt":
                 return self.send_html("User-agent: *\nAllow: /\nDisallow: /admin\nSitemap: /sitemap.xml\n",
                                       headers={"Content-Type": "text/plain"})
