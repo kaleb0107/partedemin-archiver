@@ -2500,7 +2500,8 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as e:
                 return self.send_html(page_contribute(conn, str(e), True), 400)
             fname = Path(fname).stem + ".pdf"
-        if data[:4] == b"%PDF":
+            convertido_agora = True
+        if data[:4] == b"%PDF" and not locals().get("convertido_agora") and not capa_convertida:
             data = linearizar_pdf(data)
         err = validate_upload(fname, data, BOOK_EXTS, MAX_BOOK)
         if err: return self.send_html(page_contribute(conn, err, True), 400)
