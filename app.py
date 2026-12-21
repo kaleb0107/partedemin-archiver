@@ -1004,7 +1004,7 @@ table.meta td:first-child{font-family:monospace;font-size:.78rem;letter-spacing:
 .speeds{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
 .speeds button{background:var(--surface2);color:var(--text);border:1px solid var(--border);
 border-radius:999px;padding:5px 13px;cursor:pointer;font:inherit;font-size:.85rem}
-.support{display:grid;grid-template-columns:1fr 240px;gap:40px;align-items:center;
+.rec-dia{display:grid;grid-template-columns:180px 1fr;gap:28px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:26px 0}.rec-dia img{width:180px;aspect-ratio:2/3;object-fit:cover}.rec-frase{font-style:italic;color:var(--muted);margin:6px 0 0}.support{display:grid;grid-template-columns:1fr 240px;gap:40px;align-items:center;
 border:1px solid var(--border);padding:34px;background:var(--surface)}
 .support img{width:220px;height:220px;object-fit:contain;background:#fff;padding:10px}
 .support h2{border:0;padding:0}
@@ -1286,6 +1286,52 @@ def stats_html(conn):
         f'<div class="stat"><b>{v}</b><span>{k}</span></div>' for k, v in s.items()) + "</div>"
 
 # ---------------------------------------------------------------- páginas
+def rec_dia_html(conn):
+    import datetime, hashlib
+    hoje = datetime.date.today().isoformat()
+    livros = conn.execute(BOOK_SELECT + " WHERE length(b.synopsis)>60").fetchall()
+    if not livros: return ""
+    idx = int(hashlib.md5(hoje.encode()).hexdigest(), 16) % len(livros)
+    b = livros[idx]
+    frases = ["Separado pra hoje, sem algoritmo empurrando nada:",
+              "Se for ler uma coisa hoje, que seja essa:",
+              "Da prateleira de quem cuida do arquivo, pra você:",
+              "Um clássico que merece sair da estante hoje:"]
+    frase = frases[int(hashlib.md5((hoje+"f").encode()).hexdigest(),16) % len(frases)]
+    return f"""<section><div class="rec-dia">
+    <img src="{('/arquivo/' + str(b['cover_file_id'])) if b['cover_file_id'] else '/capa/' + b['slug'] + '.svg'}" alt="Capa de {esc(b['title'])}">
+    <div><div class="kicker">RECOMENDAÇÃO DO DIA</div>
+    <p class="rec-frase">{frase}</p>
+    <h2 style="margin:4px 0"><a href="/livros/{b['slug']}">{esc(b['title'])}</a></h2>
+    <p class="meta">de {esc(b['author_name'])}{" · " + str(b['year']) if b['year'] else ""}</p>
+    <p>{esc((b['synopsis'] or '')[:280])}</p>
+    <p><a class="btn" href="/ler/{b['slug']}">Ler agora</a>
+    <a class="btn ghost" href="/livros/{b['slug']}">Ver a obra</a></p>
+    </div></div></section>"""
+
+def prateleiras_html(conn):
+    import datetime, hashlib
+    hoje = datetime.date.today().isoformat()
+    cats = conn.execute("""SELECT c.name, COUNT(bc.book_id) n FROM categories c
+        JOIN book_categories bc ON bc.category_id=c.id GROUP BY c.id HAVING n>=3""").fetchall()
+    if not cats: return ""
+    cats = sorted(cats, key=lambda c: hashlib.md5((hoje+c["name"]).encode()).hexdigest())[:3]
+    titulos = {"HQ":"Pra quem vive de quadrinhos","Mangá":"Mangá pra maratonar",
+               "Terror":"Pra ler com a luz acesa","Romance":"Histórias de amor e de gente",
+               "Ficção":"Mundos que não existem (ainda)","Ciência":"Ciência de verdade",
+               "Cultura":"Brasil profundo","Fantasia":"Espada, magia e estrada"}
+    blocos = ""
+    for c in cats:
+        livros = conn.execute(BOOK_SELECT + """ JOIN book_categories bc2 ON bc2.book_id=b.id
+            JOIN categories c2 ON c2.id=bc2.category_id WHERE c2.name=?
+            ORDER BY b.downloads DESC, b.reads DESC LIMIT 5""", (c["name"],)).fetchall()
+        if not livros: continue
+        titulo = titulos.get(c["name"], "Prateleira de " + c["name"])
+        blocos += (f'<section><h2>{esc(titulo)} '
+                   f'<a class="more" href="/livros?genero={urllib.parse.quote(c["name"])}">ver tudo →</a></h2>'
+                   f'<div class="grid">{"".join(book_card(b) for b in livros)}</div></section>')
+    return blocos
+
 def page_home(conn):
     recent = conn.execute(BOOK_SELECT + " ORDER BY (CASE WHEN lower(b.title) LIKE '%after man%' OR lower(b.title) LIKE '%senhor dos an%' OR lower(b.title) LIKE '%quarteto%' OR lower(b.title) LIKE '%lobo solit%' OR lower(b.title) LIKE '%cret%' THEN 100 ELSE 0 END) + b.downloads*3 + b.reads*2 DESC LIMIT 10").fetchall()
     popular = conn.execute(BOOK_SELECT + " ORDER BY b.downloads DESC, b.created_at DESC LIMIT 10").fetchall()
@@ -1308,10 +1354,12 @@ sem pedir permissão para conhecer.</p>
 <a class="btn ghost" href="/contribuir">Enviar uma obra</a></div></div>
 <section id="continuar" style="display:none"><h2>Continuar lendo</h2><div class="grid" id="continuar-grid"></div></section>
 <script>(function(){{var itens=[];for(var i=0;i<localStorage.length;i++){{var k=localStorage.key(i);if(k.indexOf('leitura-')===0 && k!=='leitura-papel'){{var slug=k.slice(8);itens.push({{slug:slug,pag:localStorage.getItem(k),titulo:localStorage.getItem('titulo-'+slug)||slug.replaceAll('-',' ')}});}}}}if(!itens.length)return;document.getElementById('continuar').style.display='';document.getElementById('continuar-grid').innerHTML=itens.map(function(it){{return '<article class=card><div class=card-body><h3><a href=/ler/'+it.slug+'>'+it.titulo+'</a></h3>'+'<div class=meta>parou na página '+it.pag+' · <a href=/ler/'+it.slug+'>continuar →</a></div></div></article>';}}).join('');}})();</script>
+{rec_dia_html(conn)}
 <section><h2>Recém-adicionados <a class="more" href="/livros">ver todos →</a></h2>
 <div class="grid">{''.join(book_card(b) for b in recent) or '<p class="empty">Nenhum livro ainda. Seja a primeira pessoa a enviar uma obra.</p>'}</div></section>
 <section><h2>Populares</h2>
 <div class="grid">{''.join(book_card(b) for b in popular)}</div></section>
+{prateleiras_html(conn)}
 <section><h2>Categorias em destaque</h2><div class="chips">
 {''.join(f'<a class="chip" href="/livros?genero={urllib.parse.quote(c["name"])}">{esc(c["name"])} · {c["n"]}</a>' for c in cats)}
 </div></section>
