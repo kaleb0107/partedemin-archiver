@@ -590,6 +590,8 @@ CREATE TABLE IF NOT EXISTS podcast_episodes(id INTEGER PRIMARY KEY,
   downloads INTEGER DEFAULT 0, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS avaliacoes(book_id INTEGER, ip_hash TEXT, nota INTEGER, PRIMARY KEY(book_id, ip_hash));
 CREATE TABLE IF NOT EXISTS visitas(dia TEXT PRIMARY KEY, total INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS acessos(dia TEXT, origem TEXT, pais TEXT, aparelho TEXT,
+  total INTEGER DEFAULT 0, PRIMARY KEY(dia, origem, pais, aparelho));
 CREATE TABLE IF NOT EXISTS downloads(id INTEGER PRIMARY KEY, file_id INTEGER,
   book_id INTEGER, episode_id INTEGER, ip_hash TEXT, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY, target_type TEXT NOT NULL,
@@ -1772,6 +1774,19 @@ def page_admin(conn, csrf, msg=""):
     visitas_hoje = conn.execute("SELECT COALESCE(total,0) c FROM visitas WHERE dia=?",
                                 (time.strftime("%Y-%m-%d"),)).fetchone()
     visitas_hoje = visitas_hoje["c"] if visitas_hoje else 0
+    def _top(col):
+        try:
+            return conn.execute(f"SELECT {col} k, SUM(total) c FROM acessos "
+                                f"GROUP BY {col} ORDER BY c DESC LIMIT 8").fetchall()
+        except Exception:
+            return []
+    def _lista(titulo, linhas):
+        if not linhas: return ""
+        itens = " · ".join(f"{esc(r['k'])}: <strong>{r['c']}</strong>" for r in linhas)
+        return f'<p class="muted">{titulo}: {itens}</p>'
+    stats_acessos = (_lista("De onde vêm", _top("origem")) +
+                     _lista("Países", _top("pais")) +
+                     _lista("Aparelho", _top("aparelho")))
     leituras_total = conn.execute("SELECT COALESCE(SUM(reads),0) c FROM books").fetchone()["c"]
     downloads_total = conn.execute("SELECT COALESCE(SUM(downloads),0) c FROM books").fetchone()["c"]
     books = conn.execute(BOOK_SELECT + " ORDER BY b.created_at DESC").fetchall()
@@ -1788,6 +1803,7 @@ def page_admin(conn, csrf, msg=""):
 {f'<div class="notice ok">{esc(msg)}</div>' if msg else ''}
 {stats_html(conn)}
 <p class="muted">Acessos ao site: <strong>{visitas_total}</strong> no total · {visitas_hoje} hoje · Leituras online: <strong>{leituras_total}</strong> · Downloads: <strong>{downloads_total}</strong></p>
+{stats_acessos}
 <p style="margin-top:18px"><a class="btn small ghost" href="/admin/sair">Sair</a></p>
 <h2 style="margin-top:36px">Livros ({len(books)})</h2>
 <table class="admin-table"><tr><th>Título</th><th>Autor</th><th>Downloads</th><th>Leituras</th><th>Ações</th></tr>
@@ -1940,6 +1956,19 @@ class Handler(BaseHTTPRequestHandler):
                 dia = time.strftime("%Y-%m-%d")
                 conn.execute("INSERT INTO visitas(dia,total) VALUES(?,1) "
                              "ON CONFLICT(dia) DO UPDATE SET total=total+1", (dia,))
+                ref = self.headers.get("Referer") or ""
+                origem = urllib.parse.urlparse(ref).netloc.lower() if ref else "direto"
+                if "partedemin" in origem or "railway.app" in origem:
+                    origem = "dentro do site"
+                pais = (self.headers.get("CF-IPCountry") or
+                        self.headers.get("X-Vercel-IP-Country") or
+                        self.headers.get("X-Country") or "??")[:2].upper()
+                ua = (self.headers.get("User-Agent") or "").lower()
+                aparelho = "celular" if any(x in ua for x in
+                    ("android", "iphone", "mobile")) else "computador"
+                conn.execute("INSERT INTO acessos VALUES(?,?,?,?,1) ON CONFLICT"
+                             "(dia,origem,pais,aparelho) DO UPDATE SET total=total+1",
+                             (dia, origem[:80], pais, aparelho))
                 conn.commit()
             if path == "/static/style.css":
                 return self.send_html(CSS, headers={"Content-Type": "text/css; charset=utf-8"})
