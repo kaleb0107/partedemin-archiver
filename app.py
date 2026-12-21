@@ -77,17 +77,17 @@ def _extrair_imagens(fname, data, tmp):
     imagens.sort(key=lambda x: _natural_key(x[0]))
     return imagens
 
-def converter_cbr_pdf(fname, data):
-    """Converte CBR/CBZ em PDF. Retorna (bytes_do_pdf, n_paginas, capa_jpg|None)."""
-    try:
-        from PIL import Image
-    except ImportError:
-        raise ValueError("conversor indisponível no servidor no momento")
-    with tempfile.TemporaryDirectory() as td:
-        imagens = _extrair_imagens(fname, data, Path(td))
-    if not imagens:
-        raise ValueError("nenhuma imagem encontrada dentro do arquivo")
-    paginas = []; capa = None
+def _pdf_de_imagens(imagens, out):
+    """Escreve PDF página a página (JPEG embutido), sem guardar tudo na RAM.
+    imagens: iterável de (nome, bytes). Retorna (n_paginas, capa_jpg|None)."""
+    from PIL import Image
+    offsets = []
+    def obj(n, body):
+        offsets.append((n, out.tell()))
+        out.write(f"{n} 0 obj\n".encode()); out.write(body); out.write(b"\nendobj\n")
+    out.write(b"%PDF-1.4\n")
+    paginas = []  # (page_obj, w, h)
+    capa = None; n = 3
     for nome, raw in imagens:
         try:
             img = Image.open(io.BytesIO(raw)); img.load()
@@ -95,16 +95,56 @@ def converter_cbr_pdf(fname, data):
             continue
         if img.mode not in ("RGB", "L"):
             img = img.convert("RGB")
-        if capa is None:
-            buf = io.BytesIO(); img.convert("RGB").save(buf, "JPEG", quality=88)
-            capa = buf.getvalue()
-        paginas.append(img)
+        if img.width > 1800:
+            img = img.resize((1800, int(img.height * 1800 / img.width)))
+        buf = io.BytesIO(); img.convert("RGB").save(buf, "JPEG", quality=85)
+        jpg = buf.getvalue(); w, h = img.size
+        if capa is None: capa = jpg
+        img_obj, cont_obj, page_obj = n, n + 1, n + 2; n += 3
+        obj(img_obj, f"<< /Type /XObject /Subtype /Image /Width {w} /Height {h} "
+                     f"/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode "
+                     f"/Length {len(jpg)} >>\nstream\n".encode() + jpg + b"\nendstream")
+        content = f"q {w} 0 0 {h} 0 0 cm /Im{img_obj} Do Q".encode()
+        obj(cont_obj, f"<< /Length {len(content)} >>\nstream\n".encode()
+            + content + b"\nendstream")
+        paginas.append((page_obj, img_obj, cont_obj, w, h))
     if not paginas:
         raise ValueError("as imagens do arquivo não puderam ser lidas")
-    buf = io.BytesIO()
-    paginas[0].save(buf, "PDF", save_all=True, append_images=paginas[1:],
-                    resolution=150.0)
-    return buf.getvalue(), len(paginas), capa
+    kids = " ".join(f"{pg[0]} 0 R" for pg in paginas)
+    for page_obj, img_obj, cont_obj, w, h in paginas:
+        obj(page_obj, f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] "
+                      f"/Resources << /XObject << /Im{img_obj} {img_obj} 0 R >> >> "
+                      f"/Contents {cont_obj} 0 R >>".encode())
+    obj(2, f"<< /Type /Pages /Kids [{kids}] /Count {len(paginas)} >>".encode())
+    obj(1, b"<< /Type /Catalog /Pages 2 0 R >>")
+    xref_pos = out.tell()
+    total = n
+    out.write(f"xref\n0 {total}\n".encode())
+    out.write(b"0000000000 65535 f \n")
+    pos = dict(offsets)
+    for i in range(1, total):
+        out.write(f"{pos.get(i, 0):010d} 00000 n \n".encode())
+    out.write(f"trailer\n<< /Size {total} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF".encode())
+    return len(paginas), capa
+
+def converter_cbr_pdf(fname, data, out_path=None):
+    """Converte CBR/CBZ em PDF. Com out_path, grava direto no arquivo
+    (retorna (None, paginas, capa)); sem, retorna (bytes, paginas, capa)."""
+    try:
+        from PIL import Image  # noqa: F401
+    except ImportError:
+        raise ValueError("conversor indisponível no servidor no momento")
+    with tempfile.TemporaryDirectory() as td:
+        imagens = _extrair_imagens(fname, data, Path(td))
+        if not imagens:
+            raise ValueError("nenhuma imagem encontrada dentro do arquivo")
+        if out_path:
+            with open(out_path, "wb") as out:
+                paginas, capa = _pdf_de_imagens(imagens, out)
+            return None, paginas, capa
+        buf = io.BytesIO()
+        paginas, capa = _pdf_de_imagens(imagens, buf)
+        return buf.getvalue(), paginas, capa
 
 def _limpar_conversoes():
     try:
@@ -1102,7 +1142,7 @@ Depois você pode baixar, ler na hora ou enviar direto para a biblioteca.</p>
 {bloco}
 <form class="form" method="post" action="/converter" enctype="multipart/form-data">
 <label for="hqfile">Arquivo CBR ou CBZ * (até 500 MB)</label>
-<input id="hqfile" name="hqfile" type="file" accept=".cbr,.cbz" required>
+<input id="hqfile" name="hqfile" type="file" accept="*/*" required>
 <button class="btn" type="submit">Converter para PDF</button>
 </form>
 <p style="color:var(--muted);font-size:14px;margin-top:20px">Dica: no Enviar obra também
@@ -1138,7 +1178,7 @@ permita a distribuição gratuita.</p>
 <label for="cover">Capa (JPG/PNG/WEBP, opcional — geramos uma se não enviar)</label>
 <input id="cover" name="cover" type="file" accept=".jpg,.jpeg,.png,.webp">
 <label for="bookfile">Arquivo do livro * (PDF, EPUB, TXT, MOBI, ZIP, CBR ou CBZ, até 1 GB)</label>
-<input id="bookfile" name="bookfile" type="file" accept=".pdf,.epub,.txt,.mobi,.zip,.cbr,.cbz"{'' if convertido else ' required'}>
+<input id="bookfile" name="bookfile" type="file" accept="*/*"{'' if convertido else ' required'}>
 <label class="check"><input type="checkbox" name="declaration" required>
 <span>Declaro que possuo autorização ou que esta obra está em domínio público
 ou sob licença que permite a distribuição gratuita.</span></label>
@@ -1632,27 +1672,31 @@ class Handler(BaseHTTPRequestHandler):
         if "hqfile" not in files:
             return self.send_html(page_converter("Escolha um arquivo .cbr ou .cbz.", True), 400)
         fname, data = files["hqfile"]
-        if Path(fname).suffix.lower() not in (".cbr", ".cbz"):
-            return self.send_html(page_converter("Só aceitamos .cbr ou .cbz aqui.", True), 400)
+        if Path(fname).suffix.lower() not in (".cbr", ".cbz") and data[:4] != b"Rar!" and data[:2] != b"PK":
+            return self.send_html(page_converter(
+                "Esse arquivo não parece um CBR/CBZ. Confira se é a HQ mesmo.", True), 400)
         if len(data) > 500 * 1024 * 1024:
             return self.send_html(page_converter("Arquivo maior que 500 MB.", True), 400)
-        try:
-            pdf, paginas, capa = converter_cbr_pdf(fname, data)
-        except ValueError as e:
-            return self.send_html(page_converter(str(e), True), 400)
-        except Exception:
-            return self.send_html(page_converter(
-                "Algo deu errado na conversão. Confira se o arquivo abre no seu leitor e tente de novo.", True), 400)
         _limpar_conversoes()
         token = secrets.token_hex(16)
         titulo = Path(fname).stem.replace("_", " ").replace("-", " ").strip()[:160] or "HQ convertida"
-        (CONV_DIR / (token + ".pdf")).write_bytes(pdf)
+        destino = CONV_DIR / (token + ".pdf")
+        try:
+            _none, paginas, capa = converter_cbr_pdf(fname, data, out_path=destino)
+        except ValueError as e:
+            destino.unlink(missing_ok=True)
+            return self.send_html(page_converter(str(e), True), 400)
+        except Exception:
+            destino.unlink(missing_ok=True)
+            return self.send_html(page_converter(
+                "Algo deu errado na conversão. Confira se o arquivo abre no seu leitor e tente de novo.", True), 400)
+        pdf = destino
         if capa: (CONV_DIR / (token + ".jpg")).write_bytes(capa)
         (CONV_DIR / (token + ".json")).write_text(json.dumps(
             {"nome": titulo + ".pdf", "titulo": titulo, "paginas": paginas},
             ensure_ascii=False))
         return self.send_html(page_converter(
-            resultado=(token, titulo + ".pdf", paginas, len(pdf))))
+            resultado=(token, titulo + ".pdf", paginas, destino.stat().st_size)))
 
     def handle_book_upload(self, conn, f, files):
         title, author = f.get("title", "")[:200], f.get("author", "")[:120]
@@ -1673,7 +1717,7 @@ class Handler(BaseHTTPRequestHandler):
         if not title or not author or not data or not f.get("declaration"):
             return self.send_html(page_contribute(conn,
                 "Preencha título, autor, arquivo e a declaração de autorização.", True), 400)
-        if Path(fname).suffix.lower() in (".cbr", ".cbz"):
+        if Path(fname).suffix.lower() in (".cbr", ".cbz") or data[:4] == b"Rar!":
             try:
                 data, _pag, capa_convertida = converter_cbr_pdf(fname, data)
             except ValueError as e:
