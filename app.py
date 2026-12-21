@@ -892,7 +892,9 @@ function linhaEnvio(item){{
   div.style.cssText='margin-top:12px';
   var mb=item.files.reduce(function(a,f){{return a+(f[3].size||0);}},0)/1048576;
   div.innerHTML='<div style="display:flex;justify-content:space-between;gap:8px">'
-   +'<span></span><span class="pct">0%</span></div>'
+   +'<span></span><span><span class="pct">0%</span> '
+   +'<button class="cancelar" title="Cancelar envio" style="background:none;border:none;'
+   +'color:#ff7a7a;cursor:pointer;font-size:1rem">✕</button></span></div>'
    +'<div style="background:#121110;border-radius:99px;height:10px;margin-top:6px;overflow:hidden">'
    +'<div class="barra" style="background:#b49aff;height:100%;width:0%;transition:width .3s"></div></div>'
    +'<small style="color:#9a958a">'+mb.toFixed(1)+' MB</small>';
@@ -929,6 +931,14 @@ function enviarItem(db,item){{
     xhr.onerror=function(){{
       div.querySelector('.pct').textContent='⚠️ sem conexão, fica na fila';
       resolve(false);}};
+    div.querySelector('.cancelar').onclick=function(){{
+      xhr.abort();
+      var t=db.transaction('fila','readwrite');
+      t.objectStore('fila').delete(item.id);
+      div.remove();
+      toast('Envio cancelado: '+item.titulo);
+      resolve(false);
+    }};
     xhr.send(fd);
   }});
 }}
