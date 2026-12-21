@@ -15,6 +15,7 @@ Env:  PORT, ADMIN_PASSWORD, SECRET_KEY, DATA_DIR
 """
 import hashlib, hmac, html, json, mimetypes, os, re, secrets, shutil
 import sqlite3, time, unicodedata, urllib.parse, urllib.request, datetime
+import io, subprocess, tempfile, zipfile
 from collections import defaultdict, deque
 from difflib import SequenceMatcher
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -36,6 +37,83 @@ if not SECRET:
         _sf.write_text(SECRET); _sf.chmod(0o600)
 
 
+
+
+# ---------- Conversor CBR/CBZ -> PDF ----------
+CONV_DIR = DATA / "conversoes"
+IMG_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"}
+
+def _natural_key(name):
+    return [int(t) if t.isdigit() else t.lower()
+            for t in re.split(r"(\d+)", str(name))]
+
+def _extrair_imagens(fname, data, tmp):
+    """Retorna lista de (nome, bytes) de imagens do CBR/CBZ, ordenadas."""
+    ext = Path(fname).suffix.lower()
+    imagens = []
+    if ext == ".cbz" or data[:2] == b"PK":
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            infos = [i for i in z.infolist()
+                     if Path(i.filename).suffix.lower() in IMG_EXTS
+                     and not i.is_dir() and "__MACOSX" not in i.filename]
+            if len(infos) > 2000: raise ValueError("arquivo com imagens demais")
+            if sum(i.file_size for i in infos) > 2*1024**3:
+                raise ValueError("arquivo grande demais depois de aberto")
+            for i in infos:
+                imagens.append((i.filename, z.read(i)))
+    elif ext == ".cbr" or data[:4] == b"Rar!":
+        src = tmp / "entrada.cbr"; src.write_bytes(data)
+        out = tmp / "extraido"; out.mkdir()
+        r = subprocess.run(["7z", "x", "-y", f"-o{out}", str(src)],
+                           capture_output=True, timeout=600)
+        if r.returncode != 0:
+            raise ValueError("não consegui abrir este CBR (arquivo corrompido ou protegido por senha?)")
+        for fp in out.rglob("*"):
+            if fp.is_file() and fp.suffix.lower() in IMG_EXTS:
+                imagens.append((str(fp.relative_to(out)), fp.read_bytes()))
+        if len(imagens) > 2000: raise ValueError("arquivo com imagens demais")
+    else:
+        raise ValueError("formato não reconhecido: envie um arquivo .cbr ou .cbz")
+    imagens.sort(key=lambda x: _natural_key(x[0]))
+    return imagens
+
+def converter_cbr_pdf(fname, data):
+    """Converte CBR/CBZ em PDF. Retorna (bytes_do_pdf, n_paginas, capa_jpg|None)."""
+    try:
+        from PIL import Image
+    except ImportError:
+        raise ValueError("conversor indisponível no servidor no momento")
+    with tempfile.TemporaryDirectory() as td:
+        imagens = _extrair_imagens(fname, data, Path(td))
+    if not imagens:
+        raise ValueError("nenhuma imagem encontrada dentro do arquivo")
+    paginas = []; capa = None
+    for nome, raw in imagens:
+        try:
+            img = Image.open(io.BytesIO(raw)); img.load()
+        except Exception:
+            continue
+        if img.mode not in ("RGB", "L"):
+            img = img.convert("RGB")
+        if capa is None:
+            buf = io.BytesIO(); img.convert("RGB").save(buf, "JPEG", quality=88)
+            capa = buf.getvalue()
+        paginas.append(img)
+    if not paginas:
+        raise ValueError("as imagens do arquivo não puderam ser lidas")
+    buf = io.BytesIO()
+    paginas[0].save(buf, "PDF", save_all=True, append_images=paginas[1:],
+                    resolution=150.0)
+    return buf.getvalue(), len(paginas), capa
+
+def _limpar_conversoes():
+    try:
+        CONV_DIR.mkdir(parents=True, exist_ok=True)
+        limite = time.time() - 24*3600
+        for fp in CONV_DIR.iterdir():
+            if fp.stat().st_mtime < limite: fp.unlink(missing_ok=True)
+    except Exception:
+        pass
 
 # ---------- Metadados automáticos (Open Library) ----------
 def _http_json(url, timeout=10):
@@ -158,7 +236,7 @@ def buscar_metadados(q):
                 item["synopsis"]=str(desc).strip()[:2000]
             except Exception: pass
     for item in out:
-        item.pop("key",None); item.pop("_score",None)
+        item.pop("key",None); item["score"]=round(item.pop("_score"),2)
     return out
 
 def baixar_capa_url(url):
@@ -617,7 +695,7 @@ def layout(title, body, description="Biblioteca digital comunitária, open sourc
 <nav aria-label="Principal">
 <a href="/explorar">Explorar</a><a href="/livros">Livros</a>
 <a href="/podcasts">Podcasts</a><a href="/autores">Autores</a>
-<a href="/contribuir">Enviar obra</a><a href="/apoiar">Contribuir</a></nav>
+<a href="/contribuir">Enviar obra</a><a href="/converter">Converter CBR</a><a href="/apoiar">Contribuir</a></nav>
 <form class="search" action="/busca" method="get" role="search">
 <label class="sr" for="global-q">Pesquisar no acervo</label>
 <input id="global-q" name="q" type="search" placeholder="Buscar título, autor, podcast…" autocomplete="off">
@@ -792,7 +870,9 @@ def page_book(conn, slug):
     cover = f"/arquivo/{b['cover_file_id']}" if b["cover_file_id"] else f"/capa/{b['slug']}.svg"
     downloads = "".join(
         f'<p><a class="btn" href="/download/livro/{f["id"]}">↓ Baixar {esc(f["format"])}'
-        f' <small>({human_size(f["size"])})</small></a></p>' for f in files) \
+        f' <small>({human_size(f["size"])})</small></a>'
+        + (f' <a class="btn ghost" href="/arquivo/{f["id"]}" target="_blank">📖 Ler online</a>'
+           if f["format"] == "PDF" else "") + '</p>' for f in files) \
         or '<p class="notice error">Arquivo indisponível no momento.</p>'
     body = f"""
 <article class="detail"><div><img class="cover" src="{cover}" alt="Capa de {esc(b['title'])}"></div>
@@ -942,52 +1022,95 @@ def page_search(conn, q):
 </section>"""
     return layout(f"Busca: {term}" if term else "Busca", body)
 
-SCRIPT_BUSCA = '''
+SCRIPT_BUSCA = """
 <script>
 (function(){
- var title=document.getElementById(\'title\'),box=document.getElementById(\'resultados-busca\'),
- btn=document.getElementById(\'btn-buscar\'),timer=null,last=\'\';
- var GENEROS={\'fantasy\':\'Fantasia\',\'science fiction\':\'Ficção\',\'horror\':\'Terror\',\'romance\':\'Romance\',
-  \'mystery\':\'Mistério\',\'thriller\':\'Suspense\',\'philosophy\':\'Filosofia\',\'history\':\'História\',
-  \'science\':\'Ciência\',\'psychology\':\'Psicologia\',\'poetry\':\'Poesia\',\'biography\':\'Biografias\',
-  \'comics\':\'Quadrinhos\',\'technology\':\'Tecnologia\',\'education\':\'Educação\'};
- function esc(t){var d=document.createElement(\'div\');d.textContent=t||\'\';return d.innerHTML}
- function buscar(){
-  var q=title.value.trim(); if(q.length<3||q===last)return; last=q;
-  box.innerHTML=\'<p style="color:var(--muted);font-size:14px">Buscando capa e dados…</p>\';
-  fetch(\'/api/buscar-livro?q=\'+encodeURIComponent(q)).then(function(r){return r.json()})
-  .then(function(items){
-   if(!items.length){box.innerHTML=\'<p style="color:var(--muted);font-size:14px">Nada encontrado — preencha manualmente, sem problema.</p>\';return}
-   box.innerHTML=\'<p style="color:var(--muted);font-size:14px;margin:10px 0 6px">Achamos estes — toque num para preencher tudo:</p>\'+
-    items.map(function(it,i){
-     return \'<button type="button" data-i="\'+i+\'" style="display:flex;gap:12px;align-items:center;width:100%;text-align:left;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:8px;margin-bottom:8px;color:var(--text);cursor:pointer">\'+
-     (it.cover?\'<img src="\'+esc(it.cover)+\'" alt="" style="width:44px;height:64px;object-fit:cover;border-radius:4px">\':\'<span style="width:44px;height:64px;background:var(--line);border-radius:4px"></span>\')+
-     \'<span><strong>\'+esc(it.title)+\'</strong><br><small style="color:var(--muted)">\'+esc(it.author)+(it.year?\' · \'+it.year:\'\')+\'</small></span></button>\'}).join(\'\');
-   box.querySelectorAll(\'button[data-i]\').forEach(function(b){
-    b.onclick=function(){var it=items[+b.dataset.i];
-     var vol=title.value.match(/(volume|vol\.?|tomo)\s*\d+/i);title.value=it.title+((vol&&!/volume|vol\.|tomo/i.test(it.title))?' - '+vol[0].replace(/^vol\.?/i,'Volume'):'');
-     if(it.author)document.getElementById(\'author\').value=it.author;
-     if(it.year)document.getElementById(\'year\').value=it.year;
-     if(it.synopsis)document.getElementById(\'synopsis\').value=it.synopsis;
-     if(it.isbn)document.getElementById(\'isbn\').value=it.isbn;
-     if(it.publisher)document.getElementById(\'publisher\').value=it.publisher;
-     if(it.language)document.getElementById(\'language\').value=it.language;
-     document.getElementById(\'cover_url\').value=it.cover||\'\';
-     var subs=(it.subjects||[]).join(\' \').toLowerCase();
-     for(var k in GENEROS){if(subs.indexOf(k)>=0){
-       var sel=document.getElementById(\'category\');
-       for(var j=0;j<sel.options.length;j++)if(sel.options[j].text===GENEROS[k])sel.selectedIndex=j;
-       break}}
-     box.innerHTML=\'<p style="color:var(--ok,#6BCB9B);font-size:14px">Preenchido\'+(it.cover?\' com capa\':\'\')+\' ✓ Confira e ajuste o que quiser.</p>\';
-    }});
-  }).catch(function(){box.innerHTML=\'\'});
+ var title=document.getElementById('title'),box=document.getElementById('resultados-busca'),
+ btn=document.getElementById('btn-buscar'),timer=null,last='';
+ var GENEROS={'fantasy':'Fantasia','science fiction':'Ficção','horror':'Terror','romance':'Romance',
+  'mystery':'Mistério','thriller':'Suspense','philosophy':'Filosofia','history':'História',
+  'science':'Ciência','psychology':'Psicologia','poetry':'Poesia','biography':'Biografias',
+  'comics':'Quadrinhos','manga':'Quadrinhos','technology':'Tecnologia','education':'Educação'};
+ function esc(t){var d=document.createElement('div');d.textContent=t||'';return d.innerHTML}
+ function escolher(it){
+  var vol=title.value.match(/(volume|vol\.?|tomo)\s*\d+/i);
+  title.value=it.title+((vol&&!/volume|vol\.|tomo/i.test(it.title))?' - '+vol[0].replace(/^vol\.?/i,'Volume'):'');
+  if(it.author)document.getElementById('author').value=it.author;
+  if(it.year)document.getElementById('year').value=it.year;
+  if(it.synopsis)document.getElementById('synopsis').value=it.synopsis;
+  if(it.isbn)document.getElementById('isbn').value=it.isbn;
+  if(it.publisher)document.getElementById('publisher').value=it.publisher;
+  if(it.language)document.getElementById('language').value=it.language;
+  document.getElementById('cover_url').value=it.cover||'';
+  var subs=(it.subjects||[]).join(' ').toLowerCase();
+  for(var k in GENEROS){if(subs.indexOf(k)>=0){
+    var sel=document.getElementById('category');
+    for(var j=0;j<sel.options.length;j++)if(sel.options[j].text===GENEROS[k])sel.selectedIndex=j;
+    break}}
+  box.innerHTML='<p style="color:var(--ok,#6BCB9B);font-size:14px">Preenchido automaticamente'
+   +(it.cover?' com capa':'')+' ✓ Confira e ajuste o que quiser.</p>';
  }
- btn.onclick=function(){last=\'\';buscar()};
- title.addEventListener(\'input\',function(){clearTimeout(timer);timer=setTimeout(buscar,900)});
+ function buscar(auto){
+  var q=title.value.trim(); if(q.length<3||q===last)return; last=q;
+  box.innerHTML='<p style="color:var(--muted);font-size:14px">Buscando capa e dados…</p>';
+  fetch('/api/buscar-livro?q='+encodeURIComponent(q)).then(function(r){return r.json()})
+  .then(function(items){
+   if(!items.length){box.innerHTML='<p style="color:var(--muted);font-size:14px">Nada encontrado — preencha manualmente, sem problema.</p>';return}
+   if(auto&&items[0]&&(items[0].score||0)>=1.2){escolher(items[0]);return}
+   box.innerHTML='<p style="color:var(--muted);font-size:14px;margin:10px 0 6px">Achamos estes — toque num para preencher tudo:</p>'+
+    items.map(function(it,i){
+     return '<button type="button" data-i="'+i+'" style="display:flex;gap:12px;align-items:center;width:100%;text-align:left;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:8px;margin-bottom:8px;color:var(--text);cursor:pointer">'+
+     (it.cover?'<img src="'+esc(it.cover)+'" alt="" style="width:44px;height:64px;object-fit:cover;border-radius:4px">':'<span style="width:44px;height:64px;background:var(--line);border-radius:4px"></span>')+
+     '<span><strong>'+esc(it.title)+'</strong><br><small style="color:var(--muted)">'+esc(it.author)
+     +(it.year?' · '+it.year:'')+(it.fonte?' · '+esc(it.fonte):'')+'</small></span></button>'}).join('');
+   box.querySelectorAll('button[data-i]').forEach(function(b){
+    b.onclick=function(){escolher(items[+b.dataset.i])}});
+  }).catch(function(){box.innerHTML=''});
+ }
+ btn.onclick=function(){last='';buscar(false)};
+ title.addEventListener('input',function(){clearTimeout(timer);
+  timer=setTimeout(function(){buscar(false)},900)});
+ function limparNome(n){return n.replace(/\.(pdf|epub|txt|mobi|zip|cbr|cbz)$/i,'')
+  .replace(/[_]+/g,' ').replace(/\s*-\s*/g,' - ').replace(/\s+/g,' ').trim()}
+ var bf=document.getElementById('bookfile');
+ if(bf)bf.addEventListener('change',function(){
+  if(!bf.files.length)return;
+  var nome=limparNome(bf.files[0].name);
+  if(nome){title.value=nome;last='';buscar(true)}});
+ if(title.value.trim().length>=3){last='';setTimeout(function(){buscar(true)},400)}
 })();
-</script>'''
+</script>"""
 
-def page_contribute(conn, msg="", error=False):
+
+def page_converter(msg="", error=False, resultado=None):
+    bloco = ""
+    if resultado:
+        token, nome, paginas, tamanho = resultado
+        bloco = f"""<div class="notice ok">Convertido! <strong>{esc(nome)}</strong> —
+{paginas} páginas, {human_size(tamanho)}.</div>
+<p><a class="btn" href="/converter/baixar/{token}">↓ Baixar o PDF</a>
+<a class="btn ghost" href="/converter/ler/{token}" target="_blank">📖 Ler agora</a></p>
+<p><a class="btn" href="/contribuir?convertido={token}">Enviar para a biblioteca →</a></p>
+<p style="color:var(--muted);font-size:14px">O arquivo convertido fica guardado por 24 horas.
+Ao enviar para a biblioteca, o título já vem preenchido e a busca inteligente completa
+capa, autor e sinopse.</p>"""
+    body = f"""<section><h2>Converter CBR/CBZ para PDF</h2>
+<p style="color:var(--muted);max-width:680px">Tem uma HQ ou mangá em <strong>.cbr</strong> ou
+<strong>.cbz</strong>? A gente transforma em PDF aqui mesmo, sem instalar nada.
+Depois você pode baixar, ler na hora ou enviar direto para a biblioteca.</p>
+{f'<div class="notice {"error" if error else "ok"}">{esc(msg)}</div>' if msg else ''}
+{bloco}
+<form class="form" method="post" action="/converter" enctype="multipart/form-data">
+<label for="hqfile">Arquivo CBR ou CBZ * (até 500 MB)</label>
+<input id="hqfile" name="hqfile" type="file" accept=".cbr,.cbz" required>
+<button class="btn" type="submit">Converter para PDF</button>
+</form>
+<p style="color:var(--muted);font-size:14px;margin-top:20px">Dica: no Enviar obra também
+aceitamos CBR/CBZ direto — a conversão acontece sozinha na hora de publicar.</p>
+</section>"""
+    return layout("Converter CBR para PDF", body)
+
+def page_contribute(conn, msg="", error=False, convertido="", titulo=""):
     cats = [r["name"] for r in conn.execute("SELECT name FROM categories ORDER BY name")]
     body = f"""<section><h2>Enviar uma obra para o arquivo</h2>
 <p style="color:var(--muted);max-width:680px">Sem conta, sem fila de aprovação:
@@ -996,10 +1119,11 @@ permita a distribuição gratuita.</p>
 {f'<div class="notice {"error" if error else "ok"}">{esc(msg)}</div>' if msg else ''}
 <form class="form" method="post" action="/contribuir" enctype="multipart/form-data">
 <label for="title">Título da obra *</label>
-<div style="display:flex;gap:8px"><input id="title" name="title" required maxlength="200" style="flex:1" placeholder="Escreva o título e a gente busca capa, autor e sinopse">
+<div style="display:flex;gap:8px"><input id="title" name="title" required maxlength="200" style="flex:1" value="{esc(titulo)}" placeholder="Escreva o título e a gente busca capa, autor e sinopse">
 <button class="btn ghost" type="button" id="btn-buscar" style="white-space:nowrap">Buscar dados</button></div>
 <div id="resultados-busca"></div>
 <input type="hidden" id="cover_url" name="cover_url">
+{f'<input type="hidden" name="convertido" value="{esc(convertido)}">' if convertido else ''}{f'<div class="notice ok">Arquivo convertido anexado: <strong>{esc(titulo)}.pdf</strong> — é só completar os dados (a busca inteligente ajuda) e publicar.</div>' if convertido else ''}
 <label for="author">Nome completo do autor *</label><input id="author" name="author" required maxlength="120">
 <div class="row"><div><label for="category">Gênero literário *</label>
 <select id="category" name="category" required>
@@ -1013,8 +1137,8 @@ permita a distribuição gratuita.</p>
 <div><label for="isbn">ISBN (opcional)</label><input id="isbn" name="isbn"></div></div>
 <label for="cover">Capa (JPG/PNG/WEBP, opcional — geramos uma se não enviar)</label>
 <input id="cover" name="cover" type="file" accept=".jpg,.jpeg,.png,.webp">
-<label for="bookfile">Arquivo do livro * (PDF, EPUB, TXT, MOBI ou ZIP, até 1 GB)</label>
-<input id="bookfile" name="bookfile" type="file" accept=".pdf,.epub,.txt,.mobi,.zip" required>
+<label for="bookfile">Arquivo do livro * (PDF, EPUB, TXT, MOBI, ZIP, CBR ou CBZ, até 1 GB)</label>
+<input id="bookfile" name="bookfile" type="file" accept=".pdf,.epub,.txt,.mobi,.zip,.cbr,.cbz"{'' if convertido else ' required'}>
 <label class="check"><input type="checkbox" name="declaration" required>
 <span>Declaro que possuo autorização ou que esta obra está em domínio público
 ou sob licença que permite a distribuição gratuita.</span></label>
@@ -1260,7 +1384,35 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/404ee7fc8aac4b4eec19dede2bdaf499.txt":
                 return self.send_bytes(b"404ee7fc8aac4b4eec19dede2bdaf499", "text/plain")
             if path == "/apoiar": return self.send_html(page_support())
-            if path == "/contribuir": return self.send_html(page_contribute(conn))
+            if path == "/converter": return self.send_html(page_converter())
+            m = re.match(r"^/converter/(baixar|ler)/([a-f0-9]{32})$", path)
+            if m:
+                _limpar_conversoes()
+                fp = CONV_DIR / (m.group(2) + ".pdf")
+                meta = CONV_DIR / (m.group(2) + ".json")
+                if not fp.exists(): return self.not_found()
+                nome = "convertido.pdf"
+                try: nome = json.loads(meta.read_text()).get("nome", nome)
+                except Exception: pass
+                headers = {"Content-Type": "application/pdf",
+                           "X-Content-Type-Options": "nosniff"}
+                if m.group(1) == "baixar":
+                    headers["Content-Disposition"] = \
+                        f"attachment; filename*=UTF-8''{urllib.parse.quote(nome)}"
+                return self.send_html(fp.read_bytes(), headers=headers)
+            if path == "/contribuir":
+                token = urllib.parse.parse_qs(parsed.query).get("convertido", [""])[0]
+                titulo = ""
+                if re.fullmatch(r"[a-f0-9]{32}", token or ""):
+                    meta = CONV_DIR / (token + ".json")
+                    if meta.exists() and (CONV_DIR / (token + ".pdf")).exists():
+                        try: titulo = json.loads(meta.read_text()).get("titulo", "")
+                        except Exception: pass
+                    else:
+                        token = ""
+                else:
+                    token = ""
+                return self.send_html(page_contribute(conn, convertido=token, titulo=titulo))
             if path == "/contribuir/podcast": return self.send_html(page_contribute_podcast())
             if path == "/robots.txt":
                 return self.send_html("User-agent: *\nAllow: /\nDisallow: /admin\nSitemap: /sitemap.xml\n",
@@ -1421,6 +1573,11 @@ class Handler(BaseHTTPRequestHandler):
                 fields = {k: v[0] for k, v in urllib.parse.parse_qs(raw).items()}
                 files = {}
 
+            if path == "/converter":
+                if rate_limited(ip, "converter", 10):
+                    return self.send_html(page_converter(
+                        "Muitas conversões seguidas. Tente de novo em uma hora.", True), 429)
+                return self.handle_convert(conn, fields, files)
             if path == "/contribuir":
                 if rate_limited(ip, "upload", 10):
                     return self.send_html(page_contribute(conn, "Muitos envios seguidos. Tente de novo em uma hora.", True), 429)
@@ -1471,12 +1628,57 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             conn.close()
 
+    def handle_convert(self, conn, f, files):
+        if "hqfile" not in files:
+            return self.send_html(page_converter("Escolha um arquivo .cbr ou .cbz.", True), 400)
+        fname, data = files["hqfile"]
+        if Path(fname).suffix.lower() not in (".cbr", ".cbz"):
+            return self.send_html(page_converter("Só aceitamos .cbr ou .cbz aqui.", True), 400)
+        if len(data) > 500 * 1024 * 1024:
+            return self.send_html(page_converter("Arquivo maior que 500 MB.", True), 400)
+        try:
+            pdf, paginas, capa = converter_cbr_pdf(fname, data)
+        except ValueError as e:
+            return self.send_html(page_converter(str(e), True), 400)
+        except Exception:
+            return self.send_html(page_converter(
+                "Algo deu errado na conversão. Confira se o arquivo abre no seu leitor e tente de novo.", True), 400)
+        _limpar_conversoes()
+        token = secrets.token_hex(16)
+        titulo = Path(fname).stem.replace("_", " ").replace("-", " ").strip()[:160] or "HQ convertida"
+        (CONV_DIR / (token + ".pdf")).write_bytes(pdf)
+        if capa: (CONV_DIR / (token + ".jpg")).write_bytes(capa)
+        (CONV_DIR / (token + ".json")).write_text(json.dumps(
+            {"nome": titulo + ".pdf", "titulo": titulo, "paginas": paginas},
+            ensure_ascii=False))
+        return self.send_html(page_converter(
+            resultado=(token, titulo + ".pdf", paginas, len(pdf))))
+
     def handle_book_upload(self, conn, f, files):
         title, author = f.get("title", "")[:200], f.get("author", "")[:120]
-        if not title or not author or "bookfile" not in files or not f.get("declaration"):
+        token = f.get("convertido", "")
+        capa_convertida = None
+        if "bookfile" not in files and re.fullmatch(r"[a-f0-9]{32}", token or ""):
+            fp = CONV_DIR / (token + ".pdf")
+            if not fp.exists():
+                return self.send_html(page_contribute(conn,
+                    "O arquivo convertido expirou. Converta de novo na aba Converter CBR.", True), 400)
+            fname, data = (title or "hq") + ".pdf", fp.read_bytes()
+            capa_fp = CONV_DIR / (token + ".jpg")
+            if capa_fp.exists(): capa_convertida = capa_fp.read_bytes()
+        elif "bookfile" in files:
+            fname, data = files["bookfile"]
+        else:
+            fname, data = "", b""
+        if not title or not author or not data or not f.get("declaration"):
             return self.send_html(page_contribute(conn,
                 "Preencha título, autor, arquivo e a declaração de autorização.", True), 400)
-        fname, data = files["bookfile"]
+        if Path(fname).suffix.lower() in (".cbr", ".cbz"):
+            try:
+                data, _pag, capa_convertida = converter_cbr_pdf(fname, data)
+            except ValueError as e:
+                return self.send_html(page_contribute(conn, str(e), True), 400)
+            fname = Path(fname).stem + ".pdf"
         err = validate_upload(fname, data, BOOK_EXTS, MAX_BOOK)
         if err: return self.send_html(page_contribute(conn, err, True), 400)
         cover_id = None
@@ -1489,6 +1691,8 @@ class Handler(BaseHTTPRequestHandler):
             baixada = baixar_capa_url(f["cover_url"][:500])
             if baixada:
                 cover_id = store_file(conn, "capa", baixada[0], baixada[1])
+        if not cover_id and capa_convertida:
+            cover_id = store_file(conn, "capa", "capa.jpg", capa_convertida)
         if not cover_id:
             cover_id = store_file(conn, "capa", slugify(title) + ".svg", cover_svg(title, author))
         a = get_or_create_author(conn, author)
