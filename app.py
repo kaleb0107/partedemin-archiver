@@ -1315,7 +1315,8 @@ def prateleiras_html(conn):
     cats = conn.execute("""SELECT c.name, COUNT(bc.book_id) n FROM categories c
         JOIN book_categories bc ON bc.category_id=c.id GROUP BY c.id HAVING n>=3""").fetchall()
     if not cats: return ""
-    cats = sorted(cats, key=lambda c: hashlib.md5((hoje+c["name"]).encode()).hexdigest())[:3]
+    ordem = ["HQ","Romance","Terror","Mangá","Ficção","Ciência"]
+    cats = sorted(cats, key=lambda c: ordem.index(c["name"]) if c["name"] in ordem else 99)[:4]
     titulos = {"HQ":"Pra quem vive de quadrinhos","Mangá":"Mangá pra maratonar",
                "Terror":"Pra ler com a luz acesa","Romance":"Histórias de amor e de gente",
                "Ficção":"Mundos que não existem (ainda)","Ciência":"Ciência de verdade",
