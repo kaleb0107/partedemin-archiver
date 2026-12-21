@@ -15,7 +15,7 @@ Env:  PORT, ADMIN_PASSWORD, SECRET_KEY, DATA_DIR
 """
 import hashlib, hmac, html, json, mimetypes, os, re, secrets, shutil
 import sqlite3, time, unicodedata, urllib.parse, urllib.request, datetime
-import io, subprocess, tempfile, zipfile
+import io, subprocess, tempfile, threading, zipfile
 from collections import defaultdict, deque
 from difflib import SequenceMatcher
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -112,7 +112,7 @@ def _pdf_de_imagens(imagens, out):
             img = Image.open(io.BytesIO(raw)); img.load()
         except Exception:
             continue
-        if img.format == "JPEG" and img.mode in ("RGB", "L") and img.width <= 2200:
+        if img.format == "JPEG" and img.mode in ("RGB", "L") and img.width <= 1800 and len(raw) <= 700_000:
             jpg = raw; w, h = img.size  # embute o original: muito mais rápido
             if img.mode == "L":
                 buf = io.BytesIO(); img.convert("RGB").save(buf, "JPEG", quality=85)
@@ -120,9 +120,9 @@ def _pdf_de_imagens(imagens, out):
         else:
             if img.mode not in ("RGB", "L"):
                 img = img.convert("RGB")
-            if img.width > 1800:
-                img = img.resize((1800, int(img.height * 1800 / img.width)))
-            buf = io.BytesIO(); img.convert("RGB").save(buf, "JPEG", quality=85)
+            if img.width > 1600:
+                img = img.resize((1600, int(img.height * 1600 / img.width)))
+            buf = io.BytesIO(); img.convert("RGB").save(buf, "JPEG", quality=80)
             jpg = buf.getvalue(); w, h = img.size
         if capa is None: capa = jpg
         img_obj, cont_obj, page_obj = n, n + 1, n + 2; n += 3
@@ -170,6 +170,10 @@ def converter_cbr_pdf(fname, data, out_path=None):
         buf = io.BytesIO()
         paginas, capa = _pdf_de_imagens(imagens, buf)
         return buf.getvalue(), paginas, capa
+
+def _serie_do_titulo(title):
+    m = re.match(r"^(.*?)\s*[-–—:]?\s*(?:volume|vol\.?|tomo|parte)\s*\d+", title or "", re.I)
+    return m.group(1).strip() if m and len(m.group(1).strip()) >= 3 else ""
 
 def capa_primeira_pagina_pdf(data):
     """Renderiza a 1ª página do PDF como capa JPEG (ou None)."""
@@ -476,7 +480,7 @@ CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY, kind TEXT NOT NULL,
 CREATE TABLE IF NOT EXISTS books(id INTEGER PRIMARY KEY, title TEXT NOT NULL,
   slug TEXT UNIQUE NOT NULL, author_id INTEGER NOT NULL REFERENCES authors(id),
   synopsis TEXT DEFAULT '', language TEXT DEFAULT 'Português', year INTEGER,
-  publisher TEXT DEFAULT '', edition TEXT DEFAULT '', isbn TEXT DEFAULT '',
+  publisher TEXT DEFAULT '', edition TEXT DEFAULT '', isbn TEXT DEFAULT '', serie TEXT DEFAULT '',
   cover_file_id INTEGER REFERENCES files(id), downloads INTEGER DEFAULT 0, reads INTEGER DEFAULT 0,
   created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS book_categories(book_id INTEGER REFERENCES books(id) ON DELETE CASCADE,
@@ -492,6 +496,7 @@ CREATE TABLE IF NOT EXISTS podcast_episodes(id INTEGER PRIMARY KEY,
   title TEXT NOT NULL, description TEXT DEFAULT '', duration TEXT DEFAULT '',
   audio_file_id INTEGER REFERENCES files(id), external_url TEXT DEFAULT '',
   downloads INTEGER DEFAULT 0, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS avaliacoes(book_id INTEGER, ip_hash TEXT, nota INTEGER, PRIMARY KEY(book_id, ip_hash));
 CREATE TABLE IF NOT EXISTS visitas(dia TEXT PRIMARY KEY, total INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS downloads(id INTEGER PRIMARY KEY, file_id INTEGER,
   book_id INTEGER, episode_id INTEGER, ip_hash TEXT, created_at INTEGER NOT NULL);
@@ -585,6 +590,18 @@ SEED_AUTHORS = {
     "Arthur Conan Doyle": ("Arthur Conan Doyle (1859–1930), médico e escritor escocês, criador de Sherlock Holmes.", "Britânica"),
 }
 
+def _backup_diario():
+    try:
+        if not S3_ON: return
+        marca = DATA / '.ultimo-backup'
+        hoje = time.strftime('%Y-%m-%d')
+        if marca.exists() and marca.read_text().strip() == hoje: return
+        if DB_PATH.exists():
+            s3_put('backups/partedemin-' + hoje + '.db', DB_PATH.read_bytes(), 'application/octet-stream')
+            marca.write_text(hoje)
+    except Exception:
+        pass
+
 def init_db():
     for d in ("capas", "livros", "audios", "autores"):
         (UPLOADS / d).mkdir(parents=True, exist_ok=True)
@@ -592,6 +609,13 @@ def init_db():
     cols = [r[1] for r in conn.execute("PRAGMA table_info(books)")]
     if "reads" not in cols:
         conn.execute("ALTER TABLE books ADD COLUMN reads INTEGER DEFAULT 0")
+    if "serie" not in cols:
+        conn.execute("ALTER TABLE books ADD COLUMN serie TEXT DEFAULT ''")
+    for r in conn.execute("SELECT id,title FROM books WHERE serie='' OR serie IS NULL").fetchall():
+        serie = _serie_do_titulo(r["title"])
+        if serie:
+            conn.execute("UPDATE books SET serie=? WHERE id=?", (serie, r["id"]))
+    conn.commit()
     for c in CATEGORIES:
         conn.execute("INSERT OR IGNORE INTO categories(name,slug) VALUES(?,?)", (c, slugify(c)))
     if not conn.execute("SELECT 1 FROM administrators LIMIT 1").fetchone():
@@ -704,6 +728,9 @@ border:1px solid var(--border);padding:34px;background:var(--surface)}
 footer{border-top:1px solid var(--border);margin-top:60px;padding:36px 0;color:var(--muted);font-size:.92rem}
 .admin-table{width:100%;border-collapse:collapse;font-size:.94rem}
 
+.avaliacao{display:flex;align-items:center;gap:14px;margin:14px 0}
+.estrelas button{background:none;border:none;font-size:1.5rem;color:var(--muted);cursor:pointer;padding:0 2px}
+.estrelas button:hover,.estrelas button.on{color:#e8b93e}
 .reader-bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px}
 .reader-title{flex:1;min-width:140px}
 .reader-nav{display:flex;align-items:center;gap:8px}
@@ -857,6 +884,8 @@ coletivamente para que nenhuma obra desapareça — sem conta, sem paywall,
 sem pedir permissão para conhecer.</p>
 <div class="actions"><a class="btn" href="/livros">Explorar biblioteca</a>
 <a class="btn ghost" href="/contribuir">Enviar uma obra</a></div></div>
+<section id="continuar" style="display:none"><h2>Continuar lendo</h2><div class="grid" id="continuar-grid"></div></section>
+<script>(function(){{var itens=[];for(var i=0;i<localStorage.length;i++){{var k=localStorage.key(i);if(k.indexOf('leitura-')===0){{var slug=k.slice(8);itens.push({{slug:slug,pag:localStorage.getItem(k),titulo:localStorage.getItem('titulo-'+slug)||slug.replaceAll('-',' ')}});}}}}if(!itens.length)return;document.getElementById('continuar').style.display='';document.getElementById('continuar-grid').innerHTML=itens.map(function(it){{return '<article class=card><div class=card-body><h3><a href=/ler/'+it.slug+'>'+it.titulo+'</a></h3>'+'<div class=meta>parou na página '+it.pag+' · <a href=/ler/'+it.slug+'>continuar →</a></div></div></article>';}}).join('');}})();</script>
 <section><h2>Recém-adicionados <a class="more" href="/livros">ver todos →</a></h2>
 <div class="grid">{''.join(book_card(b) for b in recent) or '<p class="empty">Nenhum livro ainda. Seja a primeira pessoa a enviar uma obra.</p>'}</div></section>
 <section><h2>Populares</h2>
@@ -958,6 +987,8 @@ def page_book(conn, slug):
         SELECT 1 FROM book_categories x JOIN book_categories y ON x.category_id=y.category_id
         WHERE x.book_id=b.id AND y.book_id=?) LIMIT 6""", (b["id"], b["id"])).fetchall()
     cover = f"/arquivo/{b['cover_file_id']}" if b["cover_file_id"] else f"/capa/{b['slug']}.svg"
+    volumes = conn.execute(BOOK_SELECT + " WHERE b.serie=? ORDER BY b.title", (b["serie"],)).fetchall() if b["serie"] else []
+    av = conn.execute("SELECT COALESCE(AVG(nota),0) media, COUNT(*) votos FROM avaliacoes WHERE book_id=?", (b["id"],)).fetchone()
     downloads = "".join(
         f'<p><a class="btn" href="/download/livro/{f["id"]}">↓ Baixar {esc(f["format"])}'
         f' <small>({human_size(f["size"])})</small></a>'
@@ -979,6 +1010,9 @@ def page_book(conn, slug):
 <tr><td>No arquivo desde</td><td>{fmt_date(b['created_at'])}</td></tr>
 <tr><td>Downloads</td><td>{b['downloads']}</td></tr><tr><td>Leituras no site</td><td>{b['reads']}</td></tr></table>
 {downloads}
+<div class="avaliacao"><span id="av-media">{f"★ {av['media']:.1f} ({av['votos']} voto{'s' if av['votos'] != 1 else ''})" if av['votos'] else "Ainda sem avaliação"}</span><span class="estrelas">{''.join('<button type=button data-nota=%d>★</button>' % n for n in range(1,6))}</span></div>
+<script>document.querySelectorAll('.estrelas button').forEach(function(btn){{btn.onclick=async function(){{var r=await fetch('/avaliar/{b["id"]}',{{method:'POST',headers:{{'Content-Type':'application/x-www-form-urlencoded'}},body:'nota='+btn.dataset.nota}});var d=await r.json();document.getElementById('av-media').textContent='★ '+d.media.toFixed(1)+' ('+d.votos+(d.votos===1?' voto)':' votos)');document.querySelectorAll('.estrelas button').forEach(function(b2,i){{b2.classList.toggle('on',i<btn.dataset.nota)}});}};}});</script>
+{('<h2 style="margin-top:36px">Série: '+esc(b['serie'])+'</h2><div class="grid">'+''.join(book_card(v) for v in volumes)+'</div>') if len(volumes)>1 else ''}
 <p style="color:var(--muted);font-size:.9rem">Download livre, sem login.
 <a href="/denunciar/livro/{b['id']}" style="color:var(--accent)">Denunciar esta publicação</a></p>
 </div></article>
@@ -1016,6 +1050,10 @@ def page_reader(conn, slug):
 <span id="pagenum">…</span>
 <button class="btn small ghost" id="next">Próxima ›</button>
 <button class="btn small ghost" id="zoom">Zoom</button>
+<button class="btn small ghost" id="noturno">🌙</button>
+<input id="irpagina" type="number" min="1" placeholder="pág." style="width:64px">
+<input id="busca" type="search" placeholder="buscar no texto…" style="width:150px">
+<button class="btn small ghost" id="busca-btn">Buscar</button>
 </span></div>
 <div class="reader-progress"><div id="bar"></div></div>
 <div class="reader-stage" id="stage"><p class="muted" id="loading">Carregando a primeira página…</p>
@@ -1059,6 +1097,7 @@ async function mostrar(n) {{
   document.getElementById("pagenum").textContent = atual + " / " + pdf.numPages;
   document.getElementById("bar").style.width = (atual / pdf.numPages * 100) + "%";
   localStorage.setItem("leitura-" + slug, atual);
+  localStorage.setItem("titulo-" + slug, {json.dumps(b["title"])});
   window.scrollTo({{top: 0}});
   // pre-renderiza as proximas 2 e a anterior, sem travar a tela
   [atual + 1, atual + 2, atual - 1].forEach(k => {{
@@ -1074,6 +1113,31 @@ pdfjsLib.getDocument({{url: "/ler-arquivo/{f['id']}", rangeChunkSize: 524288}}).
     "Não consegui abrir o leitor. Tente baixar o PDF na página do livro."; }});
 document.getElementById("prev").onclick = () => mostrar(atual - 1);
 document.getElementById("next").onclick = () => mostrar(atual + 1);
+document.getElementById("noturno").onclick = () => {{
+  const on = document.body.classList.toggle("leitura-noturna");
+  const c = stage.querySelector("canvas");
+  if (c) c.style.filter = on ? "invert(0.92) hue-rotate(180deg)" : "";
+}};
+const _mostrarOrig = mostrar;
+mostrar = async n => {{ await _mostrarOrig(n);
+  const c = stage.querySelector("canvas");
+  if (c && document.body.classList.contains("leitura-noturna"))
+    c.style.filter = "invert(0.92) hue-rotate(180deg)"; }};
+document.getElementById("irpagina").addEventListener("change", e => {{
+  const n = parseInt(e.target.value); if (n) mostrar(n); }});
+document.getElementById("busca-btn").onclick = async () => {{
+  const termo = document.getElementById("busca").value.trim().toLowerCase();
+  if (!termo || !pdf) return;
+  const btn = document.getElementById("busca-btn"); btn.textContent = "…";
+  for (let i = 1; i <= pdf.numPages; i++) {{
+    const pg = await pdf.getPage(i);
+    const tc = await pg.getTextContent();
+    if (tc.items.map(it => it.str).join(" ").toLowerCase().includes(termo)) {{
+      btn.textContent = "Buscar"; mostrar(i); return; }}
+  }}
+  btn.textContent = "Buscar";
+  alert("Não achei esse termo neste livro (pode ser PDF só de imagem).");
+}};
 document.getElementById("zoom").onclick = () => {{
   zoom = zoom >= 2 ? 1 : zoom + 0.5;
   Object.keys(cache).forEach(k => delete cache[k]); mostrar(atual);
@@ -1322,6 +1386,7 @@ permita a distribuição gratuita.</p>
 <input id="year" name="year" type="number" min="0" max="2100"></div>
 <div><label for="publisher">Editora (opcional)</label><input id="publisher" name="publisher"></div></div>
 <div class="row"><div><label for="edition">Número de edição (opcional)</label><input id="edition" name="edition"></div>
+<div><label for="serie">Série / coleção (opcional, ex.: Lobo Solitário)</label><input id="serie" name="serie"></div>
 <div><label for="isbn">ISBN (opcional)</label><input id="isbn" name="isbn"></div></div>
 <label for="cover">Capa (JPG/PNG/WEBP, opcional — geramos uma se não enviar)</label>
 <input id="cover" name="cover" type="file" accept=".jpg,.jpeg,.png,.webp">
@@ -1828,6 +1893,16 @@ class Handler(BaseHTTPRequestHandler):
                 fields = {k: v[0] for k, v in urllib.parse.parse_qs(raw).items()}
                 files = {}
 
+            m = re.match(r"^/avaliar/(\d+)$", path)
+            if m:
+                nota = int(fields.get("nota", "0") or 0)
+                if not 1 <= nota <= 5:
+                    return self.send_html("{}", headers={"Content-Type": "application/json"}, status=400)
+                ip_hash = hashlib.sha256((ip + SECRET).encode()).hexdigest()
+                conn.execute("INSERT INTO avaliacoes(book_id,ip_hash,nota) VALUES(?,?,?) ON CONFLICT(book_id,ip_hash) DO UPDATE SET nota=excluded.nota", (int(m.group(1)), ip_hash, nota))
+                conn.commit()
+                av = conn.execute("SELECT COALESCE(AVG(nota),0) media, COUNT(*) votos FROM avaliacoes WHERE book_id=?", (int(m.group(1)),)).fetchone()
+                return self.send_html(json.dumps({"media": av["media"], "votos": av["votos"]}), headers={"Content-Type": "application/json"})
             if path == "/converter":
                 if rate_limited(ip, "converter", 10):
                     return self.send_html(page_converter(
@@ -1965,11 +2040,11 @@ class Handler(BaseHTTPRequestHandler):
         slug = unique_slug(conn, "books", slugify(title))
         year = int(f["year"]) if f.get("year", "").isdigit() else None
         cur = conn.execute(
-            "INSERT INTO books(title,slug,author_id,synopsis,language,year,publisher,edition,isbn,cover_file_id,created_at)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO books(title,slug,author_id,synopsis,language,year,publisher,edition,isbn,cover_file_id,created_at,serie)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
             (title, slug, a["id"], f.get("synopsis", "")[:4000], f.get("language", "Português")[:40],
              year, f.get("publisher", "")[:120], f.get("edition", "")[:40],
-             f.get("isbn", "")[:30], cover_id, int(time.time())))
+             f.get("isbn", "")[:30], cover_id, int(time.time()), (f.get("serie", "")[:120] or _serie_do_titulo(title))))
         book_id = cur.lastrowid
         cat = conn.execute("SELECT id FROM categories WHERE name=?", (f.get("category", ""),)).fetchone()
         if cat: conn.execute("INSERT OR IGNORE INTO book_categories VALUES(?,?)", (book_id, cat["id"]))
@@ -2105,6 +2180,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     init_db()
+    threading.Thread(target=_backup_diario, daemon=True).start()
     print(f"Partedemin Archiver em http://localhost:{PORT}")
     print("Conhecimento não deve encontrar barreiras.")
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
