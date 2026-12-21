@@ -96,7 +96,7 @@ def _extrair_imagens(fname, data, tmp):
     imagens.sort(key=lambda x: _natural_key(x[0]))
     return imagens
 
-def _pdf_de_imagens(imagens, out):
+def _pdf_de_imagens(imagens, out, max_w=1600, quality=80, embed_max=700_000):
     """Escreve PDF página a página (JPEG embutido), sem guardar tudo na RAM.
     imagens: iterável de (nome, bytes). Retorna (n_paginas, capa_jpg|None)."""
     from PIL import Image
@@ -112,7 +112,7 @@ def _pdf_de_imagens(imagens, out):
             img = Image.open(io.BytesIO(raw)); img.load()
         except Exception:
             continue
-        if img.format == "JPEG" and img.mode in ("RGB", "L") and img.width <= 1800 and len(raw) <= 700_000:
+        if img.format == "JPEG" and img.mode in ("RGB", "L") and img.width <= max_w and len(raw) <= embed_max:
             jpg = raw; w, h = img.size  # embute o original: muito mais rápido
             if img.mode == "L":
                 buf = io.BytesIO(); img.convert("RGB").save(buf, "JPEG", quality=85)
@@ -120,9 +120,9 @@ def _pdf_de_imagens(imagens, out):
         else:
             if img.mode not in ("RGB", "L"):
                 img = img.convert("RGB")
-            if img.width > 1600:
-                img = img.resize((1600, int(img.height * 1600 / img.width)))
-            buf = io.BytesIO(); img.convert("RGB").save(buf, "JPEG", quality=80)
+            if img.width > max_w:
+                img = img.resize((max_w, int(img.height * max_w / img.width)))
+            buf = io.BytesIO(); img.convert("RGB").save(buf, "JPEG", quality=quality)
             jpg = buf.getvalue(); w, h = img.size
         if capa is None: capa = jpg
         img_obj, cont_obj, page_obj = n, n + 1, n + 2; n += 3
@@ -174,6 +174,23 @@ def converter_cbr_pdf(fname, data, out_path=None):
 def _serie_do_titulo(title):
     m = re.match(r"^(.*?)\s*[-–—:]?\s*(?:volume|vol\.?|tomo|parte)\s*\d+", title or "", re.I)
     return m.group(1).strip() if m and len(m.group(1).strip()) >= 3 else ""
+
+def gerar_pdf_leve(pdf_bytes, destino):
+    """Recomprime as paginas mirando menos de 45 MB (Kindle)."""
+    import pymupdf as fitz
+    for max_w, quality in ((1300, 72), (1100, 65), (900, 58)):
+        with fitz.open(stream=pdf_bytes, filetype='pdf') as doc:
+            def paginas():
+                for page in doc:
+                    zoom = max_w / max(page.rect.width, 1)
+                    pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom))
+                    yield ('p.jpg', pix.tobytes('jpeg', jpg_quality=quality))
+            with open(destino, 'wb') as out:
+                _pdf_de_imagens(paginas(), out, max_w=max_w, quality=quality,
+                                embed_max=10_000_000)
+        if destino.stat().st_size <= 45 * 1024 * 1024:
+            break
+    return destino.stat().st_size
 
 def capa_primeira_pagina_pdf(data):
     """Renderiza a 1ª página do PDF como capa JPEG (ou None)."""
@@ -993,7 +1010,10 @@ def page_book(conn, slug):
         f'<p><a class="btn" href="/download/livro/{f["id"]}">↓ Baixar {esc(f["format"])}'
         f' <small>({human_size(f["size"])})</small></a>'
         + (f' <a class="btn ghost" href="/ler/{b["slug"]}">📖 Ler online</a>'
-           if f["format"] == "PDF" else "") + '</p>' for f in files) \
+           if f["format"] == "PDF" else "")
+        + (f' <a class="btn ghost" href="/kindle/{b["slug"]}">📱 Versão leve p/ Kindle (&lt;50 MB)</a>'
+           if f["format"] == "PDF" and f["size"] > 45 * 1024 * 1024 else "")
+        + '</p>' for f in files) \
         or '<p class="notice error">Arquivo indisponível no momento.</p>'
     body = f"""
 <article class="detail"><div><img class="cover" src="{cover}" alt="Capa de {esc(b['title'])}"></div>
@@ -1732,6 +1752,8 @@ class Handler(BaseHTTPRequestHandler):
                 title, author = (b["title"], b["name"]) if b else (m.group(1).replace("-", " ").title(), "Partedemin")
                 return self.send_html(cover_svg(title, author),
                                       headers={"Content-Type": "image/svg+xml"})
+            m = re.match(r"^/kindle/([\w-]+)$", path)
+            if m: return self.serve_kindle(conn, m.group(1))
             m = re.match(r"^/ler/([\w-]+)$", path)
             if m:
                 page = page_reader(conn, m.group(1))
@@ -1777,6 +1799,33 @@ class Handler(BaseHTTPRequestHandler):
                 conn.execute("INSERT INTO downloads(file_id,episode_id,ip_hash,created_at) VALUES(?,?,?,?)",
                              (file_id, ep["id"], ip_hash, int(time.time())))
         conn.commit()
+
+    def serve_kindle(self, conn, slug):
+        b = conn.execute('SELECT * FROM books WHERE slug=?', (slug,)).fetchone()
+        if not b: return self.not_found()
+        f = conn.execute("SELECT f.* FROM book_files bf JOIN files f ON f.id=bf.file_id "
+                         "WHERE bf.book_id=? AND bf.format='PDF' LIMIT 1", (b['id'],)).fetchone()
+        if not f: return self.not_found()
+        cache = DATA / 'kindle'; cache.mkdir(parents=True, exist_ok=True)
+        destino = cache / (slug + '.pdf')
+        if not destino.exists():
+            if f['stored_name'].startswith('s3/') and S3_ON:
+                url = s3_presigned(f['stored_name'][3:], 3600, None, 'application/pdf')
+                with urllib.request.urlopen(url, timeout=300) as r:
+                    original = r.read()
+            else:
+                original = (UPLOADS / 'livros' / f['stored_name']).read_bytes()
+            try:
+                gerar_pdf_leve(original, destino)
+            except Exception:
+                destino.unlink(missing_ok=True)
+                return self.send_html(layout('Versão leve', '<p class="empty">Não consegui gerar a versão leve desta obra.</p>'), 500)
+        conn.execute('UPDATE books SET downloads=downloads+1 WHERE id=?', (b['id'],))
+        conn.commit()
+        nome = urllib.parse.quote(b['title'] + ' (Kindle).pdf')
+        return self.send_html(destino.read_bytes(), headers={
+            'Content-Type': 'application/pdf',
+            'Content-Disposition': "attachment; filename*=UTF-8''" + nome})
 
     def serve_reader_file(self, conn, file_id):
         """Entrega o PDF em pedaços (Range) pro leitor abrir sem baixar tudo."""
