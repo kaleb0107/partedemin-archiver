@@ -477,7 +477,7 @@ CREATE TABLE IF NOT EXISTS books(id INTEGER PRIMARY KEY, title TEXT NOT NULL,
   slug TEXT UNIQUE NOT NULL, author_id INTEGER NOT NULL REFERENCES authors(id),
   synopsis TEXT DEFAULT '', language TEXT DEFAULT 'Português', year INTEGER,
   publisher TEXT DEFAULT '', edition TEXT DEFAULT '', isbn TEXT DEFAULT '',
-  cover_file_id INTEGER REFERENCES files(id), downloads INTEGER DEFAULT 0,
+  cover_file_id INTEGER REFERENCES files(id), downloads INTEGER DEFAULT 0, reads INTEGER DEFAULT 0,
   created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS book_categories(book_id INTEGER REFERENCES books(id) ON DELETE CASCADE,
   category_id INTEGER REFERENCES categories(id), PRIMARY KEY(book_id, category_id));
@@ -492,6 +492,7 @@ CREATE TABLE IF NOT EXISTS podcast_episodes(id INTEGER PRIMARY KEY,
   title TEXT NOT NULL, description TEXT DEFAULT '', duration TEXT DEFAULT '',
   audio_file_id INTEGER REFERENCES files(id), external_url TEXT DEFAULT '',
   downloads INTEGER DEFAULT 0, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS visitas(dia TEXT PRIMARY KEY, total INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS downloads(id INTEGER PRIMARY KEY, file_id INTEGER,
   book_id INTEGER, episode_id INTEGER, ip_hash TEXT, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY, target_type TEXT NOT NULL,
@@ -588,6 +589,9 @@ def init_db():
     for d in ("capas", "livros", "audios", "autores"):
         (UPLOADS / d).mkdir(parents=True, exist_ok=True)
     conn = db(); conn.executescript(SCHEMA)
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(books)")]
+    if "reads" not in cols:
+        conn.execute("ALTER TABLE books ADD COLUMN reads INTEGER DEFAULT 0")
     for c in CATEGORIES:
         conn.execute("INSERT OR IGNORE INTO categories(name,slug) VALUES(?,?)", (c, slugify(c)))
     if not conn.execute("SELECT 1 FROM administrators LIMIT 1").fetchone():
@@ -802,7 +806,7 @@ def book_card(b):
 <div class="body"><h3><a href="/livros/{b['slug']}">{esc(b['title'])}</a></h3>
 <div class="meta"><a href="/autores/{b['author_slug']}">{esc(b['author_name'])}</a>
 {f" · {b['year']}" if b['year'] else ''}<br>{esc(b['categories'] or '')}
-{f" · {esc(b['formats'])}" if b['formats'] else ''} · ↓ {b['downloads']}</div></div></article>"""
+{f" · {esc(b['formats'])}" if b['formats'] else ''} · ↓ {b['downloads']} · 📖 {b['reads']}</div></div></article>"""
 
 def podcast_card(p):
     cover = f"/arquivo/{p['cover_file_id']}" if p["cover_file_id"] else f"/capa/{p['slug']}.svg"
@@ -965,7 +969,7 @@ def page_book(conn, slug):
 {f"<tr><td>Edição</td><td>{esc(b['edition'])}</td></tr>" if b['edition'] else ''}
 {f"<tr><td>ISBN</td><td>{esc(b['isbn'])}</td></tr>" if b['isbn'] else ''}
 <tr><td>No arquivo desde</td><td>{fmt_date(b['created_at'])}</td></tr>
-<tr><td>Downloads</td><td>{b['downloads']}</td></tr></table>
+<tr><td>Downloads</td><td>{b['downloads']}</td></tr><tr><td>Leituras no site</td><td>{b['reads']}</td></tr></table>
 {downloads}
 <p style="color:var(--muted);font-size:.9rem">Download livre, sem login.
 <a href="/denunciar/livro/{b['id']}" style="color:var(--accent)">Denunciar esta publicação</a></p>
@@ -1288,6 +1292,12 @@ def page_admin_login(msg=""):
     return layout("Administração", body)
 
 def page_admin(conn, csrf, msg=""):
+    visitas_total = conn.execute("SELECT COALESCE(SUM(total),0) c FROM visitas").fetchone()["c"]
+    visitas_hoje = conn.execute("SELECT COALESCE(total,0) c FROM visitas WHERE dia=?",
+                                (time.strftime("%Y-%m-%d"),)).fetchone()
+    visitas_hoje = visitas_hoje["c"] if visitas_hoje else 0
+    leituras_total = conn.execute("SELECT COALESCE(SUM(reads),0) c FROM books").fetchone()["c"]
+    downloads_total = conn.execute("SELECT COALESCE(SUM(downloads),0) c FROM books").fetchone()["c"]
     books = conn.execute(BOOK_SELECT + " ORDER BY b.created_at DESC").fetchall()
     pods = conn.execute("""SELECT p.*, COUNT(e.id) episodes FROM podcasts p
         LEFT JOIN podcast_episodes e ON e.podcast_id=p.id GROUP BY p.id
@@ -1301,11 +1311,12 @@ def page_admin(conn, csrf, msg=""):
     body = f"""<section><h2>Painel administrativo</h2>
 {f'<div class="notice ok">{esc(msg)}</div>' if msg else ''}
 {stats_html(conn)}
+<p class="muted">Acessos ao site: <strong>{visitas_total}</strong> no total · {visitas_hoje} hoje · Leituras online: <strong>{leituras_total}</strong> · Downloads: <strong>{downloads_total}</strong></p>
 <p style="margin-top:18px"><a class="btn small ghost" href="/admin/sair">Sair</a></p>
 <h2 style="margin-top:36px">Livros ({len(books)})</h2>
-<table class="admin-table"><tr><th>Título</th><th>Autor</th><th>Downloads</th><th>Ações</th></tr>
+<table class="admin-table"><tr><th>Título</th><th>Autor</th><th>Downloads</th><th>Leituras</th><th>Ações</th></tr>
 {''.join(f'''<tr><td><a href="/livros/{b['slug']}">{esc(b['title'])}</a></td>
-<td>{esc(b['author_name'])}</td><td>{b['downloads']}</td>
+<td>{esc(b['author_name'])}</td><td>{b['downloads']}</td><td>{b['reads']}</td>
 <td><a class="btn small ghost" href="/admin/livro/{b['id']}">Editar</a> {del_form(f"/admin/livro/{b['id']}/excluir")}</td></tr>''' for b in books)}
 </table>
 <h2 style="margin-top:36px">Podcasts ({len(pods)})</h2>
@@ -1443,6 +1454,13 @@ class Handler(BaseHTTPRequestHandler):
         path, q = parsed.path.rstrip("/") or "/", urllib.parse.parse_qs(parsed.query)
         conn = db()
         try:
+            if not path.startswith(("/static", "/arquivo", "/api", "/admin",
+                                    "/download", "/capa", "/converter/baixar",
+                                    "/converter/ler", "/sitemap", "/robots")):
+                dia = time.strftime("%Y-%m-%d")
+                conn.execute("INSERT INTO visitas(dia,total) VALUES(?,1) "
+                             "ON CONFLICT(dia) DO UPDATE SET total=total+1", (dia,))
+                conn.commit()
             if path == "/static/style.css":
                 return self.send_html(CSS, headers={"Content-Type": "text/css; charset=utf-8"})
             if path == "/static/pix-qr.jpg":
@@ -1581,6 +1599,11 @@ class Handler(BaseHTTPRequestHandler):
         if not row: return self.not_found()
         folder = {"capa": "capas", "livro": "livros", "audio": "audios", "autor": "autores"}[row["kind"]]
         fp = UPLOADS / folder / row["stored_name"]
+        if not download and row["kind"] == "livro" and not self.headers.get("Range"):
+            bf = conn.execute("SELECT book_id FROM book_files WHERE file_id=?", (file_id,)).fetchone()
+            if bf:
+                conn.execute("UPDATE books SET reads=reads+1 WHERE id=?", (bf["book_id"],))
+                conn.commit()
         if row["stored_name"].startswith("s3/"):
             if not S3_ON:
                 return self.send_html(layout("Arquivo indisponível",
