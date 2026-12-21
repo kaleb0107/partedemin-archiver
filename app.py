@@ -1191,7 +1191,7 @@ def page_books(conn, q):
                 "OR lower(b.title) LIKE '%quarteto%' OR lower(b.title) LIKE '%lobo solit%' "
                 "OR lower(b.title) LIKE '%cret%' OR lower(b.title) LIKE '%dracula%' "
                 "OR lower(b.title) LIKE '%frankenstein%' OR lower(b.title) LIKE '%dom casmurro%' "
-                "THEN 100 ELSE 0 END) + b.downloads*3 + b.reads*2 + "
+                "THEN 100 ELSE 0 END) + (CASE WHEN lower(b.title) LIKE '%after man%' OR lower(b.title) LIKE '%senhor dos an%' THEN 150 ELSE 0 END) + b.downloads*3 + b.reads*2 + "
                 "(CASE WHEN EXISTS(SELECT 1 FROM book_categories bc JOIN categories c "
                 "ON c.id=bc.category_id WHERE bc.book_id=b.id AND c.name IN ('HQ','Mangá')) "
                 "THEN 40 ELSE 0 END) DESC, b.created_at DESC")
