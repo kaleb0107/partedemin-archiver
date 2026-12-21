@@ -1026,6 +1026,7 @@ function abrirDB(){{return new Promise(function(res,rej){{
   r.onupgradeneeded=function(){{r.result.createObjectStore('fila',{{keyPath:'id'}});}};
   r.onsuccess=function(){{res(r.result);}}; r.onerror=function(){{rej(r.error);}};}});}}
 document.querySelectorAll('form[enctype="multipart/form-data"]').forEach(function(f){{
+  if(f.action.indexOf('/converter')>=0) return; // conversor precisa da tela de resultado
   f.addEventListener('submit',function(ev){{
     var arquivos=[];var temArquivo=false;
     f.querySelectorAll('input[type=file]').forEach(function(inp){{
