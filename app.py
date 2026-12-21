@@ -1040,6 +1040,7 @@ def page_reader(conn, slug):
 <button class="btn small ghost" id="next">Próxima ›</button>
 <button class="btn small ghost" id="zoom">Zoom</button>
 <button class="btn small ghost" id="noturno">🌙</button>
+<button class="btn small ghost" id="papel">📖 Papel</button>
 <input id="irpagina" type="number" min="1" placeholder="pág." style="width:64px">
 <input id="busca" type="search" placeholder="buscar no texto…" style="width:150px">
 <button class="btn small ghost" id="busca-btn">Buscar</button>
@@ -1102,16 +1103,32 @@ pdfjsLib.getDocument({{url: "/ler-arquivo/{f['id']}", rangeChunkSize: 524288}}).
     "Não consegui abrir o leitor. Tente baixar o PDF na página do livro."; }});
 document.getElementById("prev").onclick = () => mostrar(atual - 1);
 document.getElementById("next").onclick = () => mostrar(atual + 1);
+const MODOS_PAPEL = ["", "sepia(0.55) contrast(0.92) brightness(1.04)",
+  "grayscale(1) contrast(1.12) brightness(1.03)"];
+let modoPapel = parseInt(localStorage.getItem("leitura-papel") || "0");
+function aplicarPapel() {{
+  const c = stage.querySelector("canvas");
+  stage.style.background = modoPapel ? "#f4ecd8" : "";
+  stage.style.padding = modoPapel ? "18px 0" : "";
+  if (c) c.style.filter = document.body.classList.contains("leitura-noturna")
+    ? "invert(0.92) hue-rotate(180deg)" : MODOS_PAPEL[modoPapel];
+  document.getElementById("papel").textContent =
+    ["📖 Papel", "📖 Sépia", "📖 E-ink"][modoPapel];
+}}
+document.getElementById("papel").onclick = () => {{
+  modoPapel = (modoPapel + 1) % 3;
+  localStorage.setItem("leitura-papel", modoPapel);
+  aplicarPapel();
+}};
 document.getElementById("noturno").onclick = () => {{
   const on = document.body.classList.toggle("leitura-noturna");
   const c = stage.querySelector("canvas");
-  if (c) c.style.filter = on ? "invert(0.92) hue-rotate(180deg)" : "";
+  aplicarPapel();
 }};
 const _mostrarOrig = mostrar;
 mostrar = async n => {{ await _mostrarOrig(n);
   const c = stage.querySelector("canvas");
-  if (c && document.body.classList.contains("leitura-noturna"))
-    c.style.filter = "invert(0.92) hue-rotate(180deg)"; }};
+  aplicarPapel(); }};
 document.getElementById("irpagina").addEventListener("change", e => {{
   const n = parseInt(e.target.value); if (n) mostrar(n); }});
 document.getElementById("busca-btn").onclick = async () => {{
