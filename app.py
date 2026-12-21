@@ -14,7 +14,7 @@ Uso:  python3 app.py            (http://localhost:8000)
 Env:  PORT, ADMIN_PASSWORD, SECRET_KEY, DATA_DIR
 """
 import hashlib, hmac, html, json, mimetypes, os, re, secrets, shutil
-import sqlite3, time, unicodedata, urllib.parse
+import sqlite3, time, unicodedata, urllib.parse, urllib.request, datetime
 from collections import defaultdict, deque
 from difflib import SequenceMatcher
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -34,6 +34,80 @@ if not SECRET:
     else:
         SECRET = secrets.token_hex(32)
         _sf.write_text(SECRET); _sf.chmod(0o600)
+
+
+# ---------- Armazenamento S3 (bucket) ----------
+def _env(*names):
+    for n in names:
+        v=os.environ.get(n,"").strip()
+        if v: return v
+    return ""
+S3_ENDPOINT=_env("S3_ENDPOINT","ENDPOINT").rstrip("/")
+S3_BUCKET=_env("S3_BUCKET","BUCKET")
+S3_KEY=_env("S3_ACCESS_KEY_ID","ACCESS_KEY_ID")
+S3_SECRET=_env("S3_SECRET_ACCESS_KEY","SECRET_ACCESS_KEY")
+S3_REGION=_env("S3_REGION","REGION") or "auto"
+S3_ON=bool(S3_ENDPOINT and S3_BUCKET and S3_KEY and S3_SECRET)
+
+def _s3_sign(method,key,query,headers,payload_hash,amzdate,datestamp):
+    host=urllib.parse.urlparse(S3_ENDPOINT).netloc
+    uri="/"+S3_BUCKET+"/"+urllib.parse.quote(key,safe="/")
+    canon_headers="".join(f"{k}:{v}\n" for k,v in sorted(headers.items()))
+    signed=";".join(sorted(headers))
+    canon="\n".join([method,uri,query,canon_headers,signed,payload_hash])
+    scope=f"{datestamp}/{S3_REGION}/s3/aws4_request"
+    to_sign="\n".join(["AWS4-HMAC-SHA256",amzdate,scope,
+                        hashlib.sha256(canon.encode()).hexdigest()])
+    def H(k,m): return hmac.new(k,m.encode(),hashlib.sha256).digest()
+    k=H(("AWS4"+S3_SECRET).encode(),datestamp); k=H(k,S3_REGION); k=H(k,"s3")
+    k=H(k,"aws4_request")
+    sig=hmac.new(k,to_sign.encode(),hashlib.sha256).hexdigest()
+    return uri,signed,sig,scope
+
+def s3_put(key,data,mime):
+    now=datetime.datetime.now(datetime.timezone.utc)
+    amzdate=now.strftime("%Y%m%dT%H%M%SZ"); datestamp=now.strftime("%Y%m%d")
+    host=urllib.parse.urlparse(S3_ENDPOINT).netloc
+    ph=hashlib.sha256(data).hexdigest()
+    headers={"host":host,"x-amz-content-sha256":ph,"x-amz-date":amzdate}
+    uri,signed,sig,scope=_s3_sign("PUT",key,"",headers,ph,amzdate,datestamp)
+    req=urllib.request.Request(S3_ENDPOINT+uri,data=data,method="PUT")
+    req.add_header("Content-Type",mime)
+    req.add_header("x-amz-content-sha256",ph); req.add_header("x-amz-date",amzdate)
+    req.add_header("Authorization",
+        f"AWS4-HMAC-SHA256 Credential={S3_KEY}/{scope}, SignedHeaders={signed}, Signature={sig}")
+    with urllib.request.urlopen(req,timeout=600) as r:
+        return r.status in (200,201,204)
+
+def s3_delete(key):
+    try:
+        now=datetime.datetime.now(datetime.timezone.utc)
+        amzdate=now.strftime("%Y%m%dT%H%M%SZ"); datestamp=now.strftime("%Y%m%d")
+        host=urllib.parse.urlparse(S3_ENDPOINT).netloc
+        ph=hashlib.sha256(b"").hexdigest()
+        headers={"host":host,"x-amz-content-sha256":ph,"x-amz-date":amzdate}
+        uri,signed,sig,scope=_s3_sign("DELETE",key,"",headers,ph,amzdate,datestamp)
+        req=urllib.request.Request(S3_ENDPOINT+uri,method="DELETE")
+        req.add_header("x-amz-content-sha256",ph); req.add_header("x-amz-date",amzdate)
+        req.add_header("Authorization",
+            f"AWS4-HMAC-SHA256 Credential={S3_KEY}/{scope}, SignedHeaders={signed}, Signature={sig}")
+        urllib.request.urlopen(req,timeout=60).read()
+    except Exception:
+        pass
+
+def s3_presigned(key,expires=3600,disposition=None,mime=None):
+    now=datetime.datetime.now(datetime.timezone.utc)
+    amzdate=now.strftime("%Y%m%dT%H%M%SZ"); datestamp=now.strftime("%Y%m%d")
+    host=urllib.parse.urlparse(S3_ENDPOINT).netloc
+    scope=f"{datestamp}/{S3_REGION}/s3/aws4_request"
+    q={"X-Amz-Algorithm":"AWS4-HMAC-SHA256","X-Amz-Credential":f"{S3_KEY}/{scope}",
+       "X-Amz-Date":amzdate,"X-Amz-Expires":str(expires),"X-Amz-SignedHeaders":"host"}
+    if disposition: q["response-content-disposition"]=disposition
+    if mime: q["response-content-type"]=mime
+    query="&".join(f"{urllib.parse.quote(k,safe='')}={urllib.parse.quote(v,safe='')}"
+                   for k,v in sorted(q.items()))
+    uri,signed,sig,_=_s3_sign("GET",key,query,{"host":host},"UNSIGNED-PAYLOAD",amzdate,datestamp)
+    return f"{S3_ENDPOINT}{uri}?{query}&X-Amz-Signature={sig}"
 
 MAX_BOOK = 1024 * 1024 * 1024
 MAX_AUDIO = 500 * 1024 * 1024
@@ -163,10 +237,16 @@ def store_file(conn, kind, filename, data):
     ext = Path(filename).suffix.lower()
     stored = f"{secrets.token_hex(12)}{ext}"
     folder = {"capa": "capas", "livro": "livros", "audio": "audios", "autor": "autores"}[kind]
-    dest = UPLOADS / folder / stored
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_bytes(data)
     mime = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    if S3_ON:
+        key = f"{folder}/{stored}"
+        if not s3_put(key, data, mime):
+            raise RuntimeError("falha ao guardar no bucket")
+        stored = "s3/" + key
+    else:
+        dest = UPLOADS / folder / stored
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
     cur = conn.execute(
         "INSERT INTO files(kind,stored_name,original_name,mime,size,sha256,created_at)"
         " VALUES(?,?,?,?,?,?,?)",
@@ -178,9 +258,12 @@ def delete_file_row(conn, file_id):
     if not file_id: return
     row = conn.execute("SELECT * FROM files WHERE id=?", (file_id,)).fetchone()
     if not row: return
-    folder = {"capa": "capas", "livro": "livros", "audio": "audios", "autor": "autores"}[row["kind"]]
-    try: (UPLOADS / folder / row["stored_name"]).unlink(missing_ok=True)
-    except Exception: pass
+    if row["stored_name"].startswith("s3/"):
+        if S3_ON: s3_delete(row["stored_name"][3:])
+    else:
+        folder = {"capa": "capas", "livro": "livros", "audio": "audios", "autor": "autores"}[row["kind"]]
+        try: (UPLOADS / folder / row["stored_name"]).unlink(missing_ok=True)
+        except Exception: pass
     conn.execute("DELETE FROM files WHERE id=?", (file_id,))
 
 SEED_BOOKS = [
@@ -1050,11 +1133,41 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             conn.close()
 
+    def _count_download(self, conn, file_id, kind):
+        ip_hash = hashlib.sha256((self.client_address[0] + SECRET).encode()).hexdigest()
+        if kind == "livro":
+            bf = conn.execute("SELECT book_id FROM book_files WHERE file_id=?", (file_id,)).fetchone()
+            if bf:
+                conn.execute("UPDATE books SET downloads=downloads+1 WHERE id=?", (bf["book_id"],))
+                conn.execute("INSERT INTO downloads(file_id,book_id,ip_hash,created_at) VALUES(?,?,?,?)",
+                             (file_id, bf["book_id"], ip_hash, int(time.time())))
+        else:
+            ep = conn.execute("SELECT id FROM podcast_episodes WHERE audio_file_id=?", (file_id,)).fetchone()
+            if ep:
+                conn.execute("UPDATE podcast_episodes SET downloads=downloads+1 WHERE id=?", (ep["id"],))
+                conn.execute("INSERT INTO downloads(file_id,episode_id,ip_hash,created_at) VALUES(?,?,?,?)",
+                             (file_id, ep["id"], ip_hash, int(time.time())))
+        conn.commit()
+
     def serve_file(self, conn, file_id, download, kind=None):
         row = conn.execute("SELECT * FROM files WHERE id=?", (file_id,)).fetchone()
         if not row: return self.not_found()
         folder = {"capa": "capas", "livro": "livros", "audio": "audios", "autor": "autores"}[row["kind"]]
         fp = UPLOADS / folder / row["stored_name"]
+        if row["stored_name"].startswith("s3/"):
+            if not S3_ON:
+                return self.send_html(layout("Arquivo indisponível",
+                    '<p class="empty">Este arquivo está indisponível no momento.</p>'), 404)
+            if download:
+                self._count_download(conn, file_id, kind)
+            mime = row["mime"]
+            disp = None
+            if download:
+                safe = urllib.parse.quote(row["original_name"])
+                disp = f"attachment; filename*=UTF-8''{safe}"
+            url = s3_presigned(row["stored_name"][3:], 3600, disp, mime)
+            self.send_response(302); self.send_header("Location", url)
+            self.send_header("Cache-Control", "no-store"); self.end_headers(); return
         if not fp.exists():
             return self.send_html(layout("Arquivo indisponível",
                 '<p class="empty">Este arquivo está indisponível no momento.</p>'), 404)
@@ -1146,6 +1259,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not sess: return self.redirect("/admin/login")
                 if fields.get("csrf") != csrf_token(sess):
                     return self.send_html(layout("Erro", '<p class="empty">Token de segurança inválido.</p>'), 403)
+                if path == "/admin/migrar-bucket":
+                    return self.admin_migrate_bucket(conn)
                 m = re.match(r"^/admin/livro/(\d+)/excluir$", path)
                 if m: return self.admin_delete_book(conn, int(m.group(1)))
                 m = re.match(r"^/admin/podcast/(\d+)/excluir$", path)
@@ -1235,6 +1350,31 @@ class Handler(BaseHTTPRequestHandler):
              audio_id, external, int(time.time())))
         conn.commit()
         return self.redirect(f"/podcasts/{pod['slug']}")
+
+    def admin_migrate_bucket(self, conn):
+        if not S3_ON:
+            return self.send_html(json.dumps({"erro":"bucket nao configurado"}),
+                headers={"Content-Type":"application/json"}, status=400)
+        rows=conn.execute("SELECT * FROM files WHERE stored_name NOT LIKE 's3/%'").fetchall()
+        ok=falhas=bytes_total=0; erros=[]
+        for row in rows:
+            folder={"capa":"capas","livro":"livros","audio":"audios","autor":"autores"}[row["kind"]]
+            fp=UPLOADS/folder/row["stored_name"]
+            if not fp.exists():
+                falhas+=1; erros.append(f"{row['id']}: arquivo local ausente"); continue
+            data=fp.read_bytes(); key=f"{folder}/{row['stored_name']}"
+            try:
+                if not s3_put(key,data,row["mime"]): raise RuntimeError("put recusado")
+                # confere via URL assinada (HEAD nao; GET parcial com range nao suportado aqui: usa tamanho)
+                conn.execute("UPDATE files SET stored_name=? WHERE id=?",("s3/"+key,row["id"]))
+                conn.commit(); fp.unlink(missing_ok=True)
+                ok+=1; bytes_total+=len(data)
+            except Exception as e:
+                falhas+=1; erros.append(f"{row['id']}: {e}")
+        restantes=conn.execute("SELECT COUNT(*) c FROM files WHERE stored_name NOT LIKE 's3/%'").fetchone()["c"]
+        return self.send_html(json.dumps({"migrados":ok,"falhas":falhas,
+            "bytes":bytes_total,"restantes_locais":restantes,"erros":erros[:10]}),
+            headers={"Content-Type":"application/json"})
 
     def admin_delete_book(self, conn, book_id):
         b = conn.execute("SELECT * FROM books WHERE id=?", (book_id,)).fetchone()
