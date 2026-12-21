@@ -1019,7 +1019,7 @@ def page_reader(conn, slug):
 </span></div>
 <div class="reader-progress"><div id="bar"></div></div>
 <div class="reader-stage" id="stage"><p class="muted" id="loading">Carregando a primeira página…</p>
-<canvas id="page"></canvas></div>
+</div>
 <p class="muted" style="text-align:center">Toque nas bordas, arraste pro lado ou use as setas do teclado pra passar de página.</p>
 </section>
 <script src="/static/pdf.min.js"></script>
@@ -1027,40 +1027,62 @@ def page_reader(conn, slug):
 pdfjsLib.GlobalWorkerOptions.workerSrc =
   "/static/pdf.worker.min.js";
 const slug = {json.dumps(slug)};
-let pdf = null, atual = parseInt(localStorage.getItem("leitura-" + slug) || "1"), zoom = 1, renderizando = false;
-const canvas = document.getElementById("page"), ctx = canvas.getContext("2d");
-async function mostrar(n) {{
-  if (!pdf || renderizando) return;
-  atual = Math.min(Math.max(1, n), pdf.numPages);
-  renderizando = true;
-  const page = await pdf.getPage(atual);
+let pdf = null, atual = parseInt(localStorage.getItem("leitura-" + slug) || "1"), zoom = 1;
+const stage = document.getElementById("stage");
+const cache = {{}};  // pagina -> canvas ja renderizado
+async function renderizar(n) {{
+  if (cache[n]) return cache[n];
+  const page = await pdf.getPage(n);
   const base = page.getViewport({{scale: 1}});
-  const largura = Math.min(document.getElementById("stage").clientWidth - 8, 980) * zoom;
-  const vp = page.getViewport({{scale: (largura / base.width) * (window.devicePixelRatio || 1)}});
-  canvas.width = vp.width; canvas.height = vp.height;
-  canvas.style.width = (vp.width / (window.devicePixelRatio || 1)) + "px";
-  await page.render({{canvasContext: ctx, viewport: vp}}).promise;
+  const largura = Math.min(stage.clientWidth - 8, 980) * zoom;
+  const escala = (largura / base.width) * (window.devicePixelRatio || 1);
+  const vp = page.getViewport({{scale: escala}});
+  const c = document.createElement("canvas");
+  c.width = vp.width; c.height = vp.height;
+  c.style.width = (vp.width / (window.devicePixelRatio || 1)) + "px";
+  c.style.maxWidth = "100%"; c.style.height = "auto";
+  c.style.boxShadow = "0 4px 24px rgba(0,0,0,.45)";
+  await page.render({{canvasContext: c.getContext("2d"), viewport: vp}}).promise;
+  cache[n] = c;
+  return c;
+}}
+let mostrando = 0;
+async function mostrar(n) {{
+  if (!pdf) return;
+  atual = Math.min(Math.max(1, n), pdf.numPages);
+  const meu = ++mostrando;
+  const c = await renderizar(atual);
+  if (meu !== mostrando) return;  // ja pediu outra pagina
+  const velho = stage.querySelector("canvas");
+  if (velho !== c) {{ if (velho) velho.remove(); stage.appendChild(c); }}
   document.getElementById("loading").style.display = "none";
   document.getElementById("pagenum").textContent = atual + " / " + pdf.numPages;
   document.getElementById("bar").style.width = (atual / pdf.numPages * 100) + "%";
   localStorage.setItem("leitura-" + slug, atual);
-  renderizando = false;
-  if (atual < pdf.numPages) pdf.getPage(atual + 1);  // pré-carrega a próxima
   window.scrollTo({{top: 0}});
+  // pre-renderiza as proximas 2 e a anterior, sem travar a tela
+  [atual + 1, atual + 2, atual - 1].forEach(k => {{
+    if (k >= 1 && k <= pdf.numPages && !cache[k])
+      (window.requestIdleCallback || setTimeout)(() => renderizar(k).catch(() => {{}}));
+  }});
+  // limpa cache longe da pagina atual
+  Object.keys(cache).forEach(k => {{ if (Math.abs(k - atual) > 4) delete cache[k]; }});
 }}
-pdfjsLib.getDocument({{url: "/ler-arquivo/{f['id']}", rangeChunkSize: 262144}}).promise
+pdfjsLib.getDocument({{url: "/ler-arquivo/{f['id']}", rangeChunkSize: 524288}}).promise
   .then(d => {{ pdf = d; mostrar(atual); }})
   .catch(() => {{ document.getElementById("loading").textContent =
     "Não consegui abrir o leitor. Tente baixar o PDF na página do livro."; }});
 document.getElementById("prev").onclick = () => mostrar(atual - 1);
 document.getElementById("next").onclick = () => mostrar(atual + 1);
-document.getElementById("zoom").onclick = () => {{ zoom = zoom >= 2 ? 1 : zoom + 0.5; mostrar(atual); }};
+document.getElementById("zoom").onclick = () => {{
+  zoom = zoom >= 2 ? 1 : zoom + 0.5;
+  Object.keys(cache).forEach(k => delete cache[k]); mostrar(atual);
+}};
 document.addEventListener("keydown", e => {{
   if (e.key === "ArrowRight" || e.key === " ") mostrar(atual + 1);
   if (e.key === "ArrowLeft") mostrar(atual - 1);
 }});
 let x0 = null;
-const stage = document.getElementById("stage");
 stage.addEventListener("touchstart", e => x0 = e.touches[0].clientX, {{passive: true}});
 stage.addEventListener("touchend", e => {{
   if (x0 === null) return;
