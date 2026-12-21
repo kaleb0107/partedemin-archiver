@@ -36,6 +36,67 @@ if not SECRET:
         _sf.write_text(SECRET); _sf.chmod(0o600)
 
 
+
+# ---------- Metadados automáticos (Open Library) ----------
+def _http_json(url, timeout=10):
+    req=urllib.request.Request(url, headers={"User-Agent":"PartedeminArchiver/1.0 (biblioteca comunitaria)"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8","ignore"))
+
+def buscar_metadados(q):
+    q=q.strip()[:120]
+    if len(q)<3: return []
+    url=("https://openlibrary.org/search.json?limit=8&fields=title,author_name,"
+         "first_publish_year,cover_i,isbn,language,publisher,subject,key&q="
+         +urllib.parse.quote(q))
+    try: docs=_http_json(url).get("docs",[])
+    except Exception: return []
+    out=[]; seen=set()
+    for d in docs:
+        title=(d.get("title") or "").strip()
+        author=", ".join(d.get("author_name") or [])[:120]
+        if not title or (title.lower(),author.lower()) in seen: continue
+        seen.add((title.lower(),author.lower()))
+        cover=(f"https://covers.openlibrary.org/b/id/{d['cover_i']}-L.jpg"
+               if d.get("cover_i") else "")
+        langs=d.get("language") or []
+        lang="Português" if "por" in langs else ("Inglês" if "eng" in langs else "")
+        out.append({"title":title,"author":author,
+            "year":d.get("first_publish_year") or "",
+            "cover":cover,"isbn":(d.get("isbn") or [""])[0],
+            "publisher":(d.get("publisher") or [""])[0][:120],
+            "language":lang,"subjects":(d.get("subject") or [])[:8],
+            "key":d.get("key") or "","synopsis":""})
+        if len(out)>=6: break
+    # sinopse dos 3 primeiros (descricao da obra)
+    for item in out[:3]:
+        if not item["key"]: continue
+        try:
+            w=_http_json("https://openlibrary.org"+item["key"]+".json",timeout=8)
+            desc=w.get("description") or ""
+            if isinstance(desc,dict): desc=desc.get("value") or ""
+            item["synopsis"]=str(desc).strip()[:2000]
+        except Exception: pass
+    for item in out: item.pop("key",None)
+    return out
+
+def baixar_capa_url(url):
+    """Baixa capa só de hosts conhecidos, validando imagem. Retorna (nome,bytes) ou None."""
+    try:
+        host=urllib.parse.urlparse(url).hostname or ""
+        if host not in ("covers.openlibrary.org",): return None
+        req=urllib.request.Request(url, headers={"User-Agent":"PartedeminArchiver/1.0"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            data=r.read(MAX_IMAGE+1)
+        if len(data)>MAX_IMAGE or len(data)<100: return None
+        if data[:3]==b"\xff\xd8\xff": ext=".jpg"
+        elif data[:8]==b"\x89PNG\r\n\x1a\n": ext=".png"
+        elif data[:4]==b"RIFF" and data[8:12]==b"WEBP": ext=".webp"
+        else: return None
+        return ("capa"+ext, data)
+    except Exception:
+        return None
+
 # ---------- Armazenamento S3 (bucket) ----------
 def _env(*names):
     for n in names:
@@ -800,6 +861,51 @@ def page_search(conn, q):
 </section>"""
     return layout(f"Busca: {term}" if term else "Busca", body)
 
+SCRIPT_BUSCA = '''
+<script>
+(function(){
+ var title=document.getElementById(\'title\'),box=document.getElementById(\'resultados-busca\'),
+ btn=document.getElementById(\'btn-buscar\'),timer=null,last=\'\';
+ var GENEROS={\'fantasy\':\'Fantasia\',\'science fiction\':\'Ficção\',\'horror\':\'Terror\',\'romance\':\'Romance\',
+  \'mystery\':\'Mistério\',\'thriller\':\'Suspense\',\'philosophy\':\'Filosofia\',\'history\':\'História\',
+  \'science\':\'Ciência\',\'psychology\':\'Psicologia\',\'poetry\':\'Poesia\',\'biography\':\'Biografias\',
+  \'comics\':\'Quadrinhos\',\'technology\':\'Tecnologia\',\'education\':\'Educação\'};
+ function esc(t){var d=document.createElement(\'div\');d.textContent=t||\'\';return d.innerHTML}
+ function buscar(){
+  var q=title.value.trim(); if(q.length<3||q===last)return; last=q;
+  box.innerHTML=\'<p style="color:var(--muted);font-size:14px">Buscando capa e dados…</p>\';
+  fetch(\'/api/buscar-livro?q=\'+encodeURIComponent(q)).then(function(r){return r.json()})
+  .then(function(items){
+   if(!items.length){box.innerHTML=\'<p style="color:var(--muted);font-size:14px">Nada encontrado — preencha manualmente, sem problema.</p>\';return}
+   box.innerHTML=\'<p style="color:var(--muted);font-size:14px;margin:10px 0 6px">Achamos estes — toque num para preencher tudo:</p>\'+
+    items.map(function(it,i){
+     return \'<button type="button" data-i="\'+i+\'" style="display:flex;gap:12px;align-items:center;width:100%;text-align:left;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:8px;margin-bottom:8px;color:var(--text);cursor:pointer">\'+
+     (it.cover?\'<img src="\'+esc(it.cover)+\'" alt="" style="width:44px;height:64px;object-fit:cover;border-radius:4px">\':\'<span style="width:44px;height:64px;background:var(--line);border-radius:4px"></span>\')+
+     \'<span><strong>\'+esc(it.title)+\'</strong><br><small style="color:var(--muted)">\'+esc(it.author)+(it.year?\' · \'+it.year:\'\')+\'</small></span></button>\'}).join(\'\');
+   box.querySelectorAll(\'button[data-i]\').forEach(function(b){
+    b.onclick=function(){var it=items[+b.dataset.i];
+     title.value=it.title;
+     if(it.author)document.getElementById(\'author\').value=it.author;
+     if(it.year)document.getElementById(\'year\').value=it.year;
+     if(it.synopsis)document.getElementById(\'synopsis\').value=it.synopsis;
+     if(it.isbn)document.getElementById(\'isbn\').value=it.isbn;
+     if(it.publisher)document.getElementById(\'publisher\').value=it.publisher;
+     if(it.language)document.getElementById(\'language\').value=it.language;
+     document.getElementById(\'cover_url\').value=it.cover||\'\';
+     var subs=(it.subjects||[]).join(\' \').toLowerCase();
+     for(var k in GENEROS){if(subs.indexOf(k)>=0){
+       var sel=document.getElementById(\'category\');
+       for(var j=0;j<sel.options.length;j++)if(sel.options[j].text===GENEROS[k])sel.selectedIndex=j;
+       break}}
+     box.innerHTML=\'<p style="color:var(--ok,#6BCB9B);font-size:14px">Preenchido\'+(it.cover?\' com capa\':\'\')+\' ✓ Confira e ajuste o que quiser.</p>\';
+    }});
+  }).catch(function(){box.innerHTML=\'\'});
+ }
+ btn.onclick=function(){last=\'\';buscar()};
+ title.addEventListener(\'input\',function(){clearTimeout(timer);timer=setTimeout(buscar,900)});
+})();
+</script>'''
+
 def page_contribute(conn, msg="", error=False):
     cats = [r["name"] for r in conn.execute("SELECT name FROM categories ORDER BY name")]
     body = f"""<section><h2>Enviar uma obra para o arquivo</h2>
@@ -808,7 +914,11 @@ preencheu, publicou. Só envie obras em domínio público ou sob licença que
 permita a distribuição gratuita.</p>
 {f'<div class="notice {"error" if error else "ok"}">{esc(msg)}</div>' if msg else ''}
 <form class="form" method="post" action="/contribuir" enctype="multipart/form-data">
-<label for="title">Título da obra *</label><input id="title" name="title" required maxlength="200">
+<label for="title">Título da obra *</label>
+<div style="display:flex;gap:8px"><input id="title" name="title" required maxlength="200" style="flex:1" placeholder="Escreva o título e a gente busca capa, autor e sinopse">
+<button class="btn ghost" type="button" id="btn-buscar" style="white-space:nowrap">Buscar dados</button></div>
+<div id="resultados-busca"></div>
+<input type="hidden" id="cover_url" name="cover_url">
 <label for="author">Nome completo do autor *</label><input id="author" name="author" required maxlength="120">
 <div class="row"><div><label for="category">Gênero literário *</label>
 <select id="category" name="category" required>
@@ -829,9 +939,10 @@ permita a distribuição gratuita.</p>
 ou sob licença que permite a distribuição gratuita.</span></label>
 <button class="btn" type="submit">Publicar na biblioteca</button>
 </form>
+
 <p style="margin-top:28px">Quer publicar áudio? <a href="/contribuir/podcast" style="color:var(--accent)">Enviar um podcast →</a></p>
 </section>"""
-    return layout("Enviar uma obra", body)
+    return layout("Enviar uma obra", body + SCRIPT_BUSCA)
 
 def page_contribute_podcast(msg="", error=False):
     body = f"""<section><h2>Publicar um podcast</h2>
@@ -1082,6 +1193,12 @@ class Handler(BaseHTTPRequestHandler):
                 xml = '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + \
                     "".join(f"<url><loc>http://{host}{u}</loc></url>" for u in urls) + "</urlset>"
                 return self.send_html(xml, headers={"Content-Type": "application/xml"})
+            if path == "/api/buscar-livro":
+                q = urllib.parse.parse_qs(parsed.query).get("q", [""])[0]
+                if rate_limited(self.client_address[0], "metadados", 60):
+                    return self.send_html("[]", headers={"Content-Type":"application/json"}, status=429)
+                return self.send_html(json.dumps(buscar_metadados(q), ensure_ascii=False),
+                    headers={"Content-Type":"application/json; charset=utf-8"})
             if path == "/api/sugestoes":
                 term = q.get("q", [""])[0].strip()
                 books, authors, pods = search_all(conn, term) if term else ([], [], [])
@@ -1287,7 +1404,11 @@ class Handler(BaseHTTPRequestHandler):
             err = validate_upload(cf, cdata, IMAGE_EXTS, MAX_IMAGE)
             if err: return self.send_html(page_contribute(conn, "Capa: " + err, True), 400)
             cover_id = store_file(conn, "capa", cf, cdata)
-        else:
+        elif f.get("cover_url"):
+            baixada = baixar_capa_url(f["cover_url"][:500])
+            if baixada:
+                cover_id = store_file(conn, "capa", baixada[0], baixada[1])
+        if not cover_id:
             cover_id = store_file(conn, "capa", slugify(title) + ".svg", cover_svg(title, author))
         a = get_or_create_author(conn, author)
         slug = unique_slug(conn, "books", slugify(title))
