@@ -1212,7 +1212,7 @@ def page_book(conn, slug):
     b = conn.execute(BOOK_SELECT + " WHERE b.slug=?", (slug,)).fetchone()
     if not b: return None
     files = conn.execute("""SELECT bf.format, bf.edition AS bf_edition, f.* FROM book_files bf
-        JOIN files f ON f.id=bf.file_id WHERE bf.book_id=?""", (b["id"],)).fetchall()
+        JOIN files f ON f.id=bf.file_id WHERE bf.book_id=? ORDER BY bf.file_id LIMIT 1""", (b["id"],)).fetchall()
     same_author = conn.execute(BOOK_SELECT + " WHERE b.author_id=? AND b.id<>? LIMIT 6",
                                (b["author_id"], b["id"])).fetchall()
     related = conn.execute(BOOK_SELECT + """ WHERE b.id<>? AND EXISTS(
