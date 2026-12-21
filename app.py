@@ -35,7 +35,7 @@ if not SECRET:
         SECRET = secrets.token_hex(32)
         _sf.write_text(SECRET); _sf.chmod(0o600)
 
-MAX_BOOK = 500 * 1024 * 1024
+MAX_BOOK = 1024 * 1024 * 1024
 MAX_AUDIO = 500 * 1024 * 1024
 MAX_IMAGE = 8 * 1024 * 1024
 BOOK_EXTS = {".pdf", ".epub", ".txt", ".mobi", ".zip"}
@@ -739,7 +739,7 @@ permita a distribuição gratuita.</p>
 <div><label for="isbn">ISBN (opcional)</label><input id="isbn" name="isbn"></div></div>
 <label for="cover">Capa (JPG/PNG/WEBP, opcional — geramos uma se não enviar)</label>
 <input id="cover" name="cover" type="file" accept=".jpg,.jpeg,.png,.webp">
-<label for="bookfile">Arquivo do livro * (PDF, EPUB, TXT, MOBI ou ZIP, até 500 MB)</label>
+<label for="bookfile">Arquivo do livro * (PDF, EPUB, TXT, MOBI ou ZIP, até 1 GB)</label>
 <input id="bookfile" name="bookfile" type="file" accept=".pdf,.epub,.txt,.mobi,.zip" required>
 <label class="check"><input type="checkbox" name="declaration" required>
 <span>Declaro que possuo autorização ou que esta obra está em domínio público
@@ -957,7 +957,7 @@ class Handler(BaseHTTPRequestHandler):
                 v = part.strip()[len("pa_session="):]
                 if valid_session(v): return v
         return ""
-    def read_body(self, max_len=MAX_AUDIO + 10 * 1024 * 1024):
+    def read_body(self, max_len=max(MAX_BOOK, MAX_AUDIO) + 10 * 1024 * 1024):
         length = int(self.headers.get("Content-Length") or 0)
         if length > max_len: raise ValueError("Requisição grande demais.")
         return self.rfile.read(length)
