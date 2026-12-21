@@ -112,12 +112,18 @@ def _pdf_de_imagens(imagens, out):
             img = Image.open(io.BytesIO(raw)); img.load()
         except Exception:
             continue
-        if img.mode not in ("RGB", "L"):
-            img = img.convert("RGB")
-        if img.width > 1800:
-            img = img.resize((1800, int(img.height * 1800 / img.width)))
-        buf = io.BytesIO(); img.convert("RGB").save(buf, "JPEG", quality=85)
-        jpg = buf.getvalue(); w, h = img.size
+        if img.format == "JPEG" and img.mode in ("RGB", "L") and img.width <= 2200:
+            jpg = raw; w, h = img.size  # embute o original: muito mais rápido
+            if img.mode == "L":
+                buf = io.BytesIO(); img.convert("RGB").save(buf, "JPEG", quality=85)
+                jpg = buf.getvalue()
+        else:
+            if img.mode not in ("RGB", "L"):
+                img = img.convert("RGB")
+            if img.width > 1800:
+                img = img.resize((1800, int(img.height * 1800 / img.width)))
+            buf = io.BytesIO(); img.convert("RGB").save(buf, "JPEG", quality=85)
+            jpg = buf.getvalue(); w, h = img.size
         if capa is None: capa = jpg
         img_obj, cont_obj, page_obj = n, n + 1, n + 2; n += 3
         obj(img_obj, f"<< /Type /XObject /Subtype /Image /Width {w} /Height {h} "
@@ -397,7 +403,7 @@ IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 CATEGORIES = ["Ficção","Fantasia","Romance","Terror","Suspense","Mistério",
     "Filosofia","História","Ciência","Tecnologia","Psicologia","Educação",
     "Poesia","Literatura brasileira","Literatura estrangeira","Biografias",
-    "Desenvolvimento pessoal","Quadrinhos","Podcast","Sociedade","Cultura"]
+    "Desenvolvimento pessoal","Quadrinhos","HQ","Mangá","Podcast","Sociedade","Cultura"]
 
 # ---------------------------------------------------------------- utilidades
 def esc(x): return html.escape(str(x or ""), quote=True)
@@ -1089,7 +1095,7 @@ SCRIPT_BUSCA = """
  var GENEROS={'fantasy':'Fantasia','science fiction':'Ficção','horror':'Terror','romance':'Romance',
   'mystery':'Mistério','thriller':'Suspense','philosophy':'Filosofia','history':'História',
   'science':'Ciência','psychology':'Psicologia','poetry':'Poesia','biography':'Biografias',
-  'comics':'Quadrinhos','manga':'Quadrinhos','technology':'Tecnologia','education':'Educação'};
+  'comics':'HQ','manga':'Mangá','graphic novel':'HQ','technology':'Tecnologia','education':'Educação'};
  function esc(t){var d=document.createElement('div');d.textContent=t||'';return d.innerHTML}
  function escolher(it){
   var vol=title.value.match(/(volume|vol\.?|tomo)\s*\d+/i);
@@ -1196,8 +1202,7 @@ permita a distribuição gratuita.</p>
 <div><label for="isbn">ISBN (opcional)</label><input id="isbn" name="isbn"></div></div>
 <label for="cover">Capa (JPG/PNG/WEBP, opcional — geramos uma se não enviar)</label>
 <input id="cover" name="cover" type="file" accept=".jpg,.jpeg,.png,.webp">
-<label for="bookfile">Arquivo do livro * (PDF, EPUB, TXT, MOBI, ZIP, CBR ou CBZ, até 1 GB)</label>
-<input id="bookfile" name="bookfile" type="file" accept="*/*"{'' if convertido else ' required'}>
+{f'<label>Arquivo do livro</label><input type="text" value="{esc(titulo)}.pdf — já anexado pelo conversor ✓" disabled style="opacity:.65">' if convertido else '<label for="bookfile">Arquivo do livro * (PDF, EPUB, TXT, MOBI, ZIP, CBR ou CBZ, até 1 GB)</label><input id="bookfile" name="bookfile" type="file" accept="*/*" required>'}
 <label class="check"><input type="checkbox" name="declaration" required>
 <span>Declaro que possuo autorização ou que esta obra está em domínio público
 ou sob licença que permite a distribuição gratuita.</span></label>
