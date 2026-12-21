@@ -741,7 +741,7 @@ border-radius:999px;padding:5px 13px;cursor:pointer;font:inherit;font-size:.85re
 border:1px solid var(--border);padding:34px;background:var(--surface)}
 .support img{width:220px;height:220px;object-fit:contain;background:#fff;padding:10px}
 .support h2{border:0;padding:0}
-@media(max-width:760px){.support{grid-template-columns:1fr}}
+
 footer{border-top:1px solid var(--border);margin-top:60px;padding:36px 0;color:var(--muted);font-size:.92rem}
 .admin-table{width:100%;border-collapse:collapse;font-size:.94rem}
 
@@ -757,40 +757,9 @@ footer{border-top:1px solid var(--border);margin-top:60px;padding:36px 0;color:v
 .reader-stage canvas{max-width:100%;height:auto;box-shadow:0 4px 24px rgba(0,0,0,.45)}
 .admin-table td,.admin-table th{padding:10px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top}
 .sr{position:absolute;left:-9999px}
-@media(max-width:760px){.detail{grid-template-columns:1fr}.detail img.cover{max-width:260px}
-.search{margin-left:0;width:100%}.form .row{grid-template-columns:1fr}.hero{padding:44px 0 26px}}
 
-/* celular: tudo menor, sem zoom exagerado */
-@media(max-width:760px){
- body{font-size:14px;line-height:1.5}
- .wrap{padding:0 12px}
- .nav{gap:10px;padding:10px 0}
- .logo{font-size:19px}
- .logo small{font-size:8px;letter-spacing:.34em}
- .nav nav{gap:13px;font-size:13.5px;flex-wrap:nowrap;overflow-x:auto;max-width:100%;padding-bottom:2px}
- .nav nav a{white-space:nowrap}
- .search{margin-left:0;width:100%;gap:6px}
- .search input{flex:1;padding:8px 10px;font-size:14px;min-width:0}
- .btn{padding:8px 13px;font-size:13.5px}
- .btn.small{padding:8px 11px}
- .hero{padding:28px 0 20px}
- .hero h1,h1{font-size:30px}
- .hero p{font-size:15px}
- h2{font-size:19px;margin:24px 0 10px}
- .filters{grid-template-columns:1fr 1fr;gap:7px}
- .filters select,.filters input{padding:7px;font-size:12.5px;width:100%}
- .grid{grid-template-columns:repeat(2,1fr);gap:16px 11px}
- .card h3{font-size:15px}
- .card .meta{font-size:12px}
- .chips{gap:7px}
- .chip{font-size:12.5px;padding:5px 10px}
- .stats{grid-template-columns:repeat(2,1fr);gap:12px}
- .stat b{font-size:22px}
- .support{grid-template-columns:1fr}
- .support img{max-width:240px}
- input,select,textarea{font-size:16px}
- footer{font-size:12.5px}
-}
+
+
 """
 
 JS = """
@@ -817,7 +786,7 @@ document.addEventListener('DOMContentLoaded',()=>{
 
 def layout(title, body, description="Biblioteca digital comunitária, open source e de acesso livre. Conhecimento não deve encontrar barreiras."):
     return f"""<!DOCTYPE html><html lang="pt-BR" data-theme="dark"><head>
-<meta charset="utf-8"><meta name="google-site-verification" content="E5j9V6twp-qjf8rFrfzpKrZuodLnR99mxchCqYVMGsw"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta charset="utf-8"><meta name="google-site-verification" content="E5j9V6twp-qjf8rFrfzpKrZuodLnR99mxchCqYVMGsw"><meta name="viewport" content="width=1280">
 <title>{esc(title)} · Partedemin Archiver</title>
 <meta name="description" content="{esc(description)}">
 <meta property="og:title" content="{esc(title)} · Partedemin Archiver">
