@@ -864,20 +864,94 @@ function toast(msg,link){{
     a.style.color='#b49aff';t.appendChild(a);}}
   document.body.appendChild(t);
   setTimeout(function(){{t.remove();}},12000);
+  return t;
 }}
 navigator.serviceWorker.addEventListener('message',function(e){{
   if(e.data&&e.data.tipo==='envio-concluido')
     toast('✅ "'+e.data.titulo+'" foi enviada e já está na biblioteca!',e.data.url);
 }});
-abrirDB().then(function(db){{
-  var q=db.transaction('fila').objectStore('fila').getAll();
-  q.onsuccess=function(){{
-    if(q.result.length){{
-      toast('📚 '+q.result.length+' envio(s) em segundo plano na fila: '
-        +q.result.map(function(i){{return i.titulo;}}).join(', '));
-      navigator.serviceWorker.ready.then(function(reg){{
-        if(reg.active) reg.active.postMessage({{tipo:'processar-agora'}});}});
-    }}}};}}).catch(function(){{}});
+
+var painel=null, processando=false;
+function mostrarPainel(){{
+  if(!painel){{
+    painel=document.createElement('div');
+    painel.style.cssText='position:fixed;left:16px;right:16px;bottom:16px;z-index:101;'
+     +'background:#22201d;color:#f2f0f7;border:1px solid #b49aff;border-radius:12px;'
+     +'padding:16px;box-shadow:0 8px 30px rgba(0,0,0,.5);max-height:60vh;overflow:auto';
+    painel.innerHTML='<strong>📚 Envios em segundo plano</strong>'
+     +'<button style="float:right;background:none;border:none;color:#f2f0f7;'
+     +'font-size:1.1rem;cursor:pointer">✕</button><div class="itens"></div>';
+    painel.querySelector('button').onclick=function(){{painel.style.display='none';}};
+    document.body.appendChild(painel);
+  }}
+  painel.style.display='block';
+}}
+function linhaEnvio(item){{
+  mostrarPainel();
+  var div=document.createElement('div');
+  div.style.cssText='margin-top:12px';
+  var mb=item.files.reduce(function(a,f){{return a+(f[3].size||0);}},0)/1048576;
+  div.innerHTML='<div style="display:flex;justify-content:space-between;gap:8px">'
+   +'<span></span><span class="pct">0%</span></div>'
+   +'<div style="background:#121110;border-radius:99px;height:10px;margin-top:6px;overflow:hidden">'
+   +'<div class="barra" style="background:#b49aff;height:100%;width:0%;transition:width .3s"></div></div>'
+   +'<small style="color:#9a958a">'+mb.toFixed(1)+' MB</small>';
+  div.querySelector('span').textContent=item.titulo;
+  painel.querySelector('.itens').appendChild(div);
+  return div;
+}}
+function enviarItem(db,item){{
+  return new Promise(function(resolve){{
+    var div=linhaEnvio(item);
+    var fd=new FormData();
+    item.fields.forEach(function(par){{fd.append(par[0],par[1]);}});
+    item.files.forEach(function(f){{fd.append(f[0],f[3],f[1]);}});
+    var xhr=new XMLHttpRequest();
+    xhr.open('POST',item.url);
+    xhr.upload.onprogress=function(e){{
+      if(e.lengthComputable){{
+        var pct=Math.round(e.loaded/e.total*100);
+        div.querySelector('.barra').style.width=pct+'%';
+        div.querySelector('.pct').textContent=pct>=100?'processando…':pct+'%';
+      }}}};
+    xhr.onload=function(){{
+      if(xhr.status>=200&&xhr.status<400){{
+        div.querySelector('.barra').style.width='100%';
+        div.querySelector('.pct').textContent='✅ pronto';
+        var t=db.transaction('fila','readwrite');
+        t.objectStore('fila').delete(item.id);
+        t.oncomplete=function(){{resolve(true);}};
+        toast('✅ "'+item.titulo+'" já está na biblioteca!',xhr.responseURL);
+      }}else{{
+        div.querySelector('.pct').textContent='⚠️ falhou ('+xhr.status+'), tenta dnv ao reabrir';
+        resolve(false);
+      }}}};
+    xhr.onerror=function(){{
+      div.querySelector('.pct').textContent='⚠️ sem conexão, fica na fila';
+      resolve(false);}};
+    xhr.send(fd);
+  }});
+}}
+function processarFila(){{
+  if(processando) return;
+  abrirDB().then(function(db){{
+    var q=db.transaction('fila').objectStore('fila').getAll();
+    q.onsuccess=function(){{
+      if(!q.result.length) return;
+      processando=true;
+      var itens=q.result;
+      var aviso=toast('📚 '+itens.length+' envio(s) em segundo plano — toca aqui pra ver o progresso');
+      aviso.style.cursor='pointer';
+      aviso.onclick=mostrarPainel;
+      (function proximo(i){{
+        if(i>=itens.length){{processando=false;return;}}
+        enviarItem(db,itens[i]).then(function(){{proximo(i+1);}});
+      }})(0);
+    }};
+  }}).catch(function(){{}});
+}}
+processarFila();
+
 function abrirDB(){{return new Promise(function(res,rej){{
   var r=indexedDB.open('partedemin-envios',1);
   r.onupgradeneeded=function(){{r.result.createObjectStore('fila',{{keyPath:'id'}});}};
@@ -908,6 +982,7 @@ document.querySelectorAll('form[enctype="multipart/form-data"]').forEach(functio
           if(reg.active) reg.active.postMessage({{tipo:'processar-agora'}});
         }});
         f.reset();
+        processarFila();
       }};
     }}).catch(function(){{f.submit();}});
   }});
