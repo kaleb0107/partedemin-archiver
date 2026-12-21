@@ -8,7 +8,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && tar -xzf /tmp/rar.tar.gz -C /tmp \
     && cp /tmp/rar/unrar /usr/local/bin/unrar \
     && rm -rf /tmp/7z.tar.xz /tmp/rar.tar.gz /tmp/rar \
-    && pip install --no-cache-dir pillow
+    && pip install --no-cache-dir pillow pymupdf
 WORKDIR /app
 COPY . /app
 ENV DATA_DIR=/data PORT=8000

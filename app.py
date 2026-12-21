@@ -171,6 +171,19 @@ def converter_cbr_pdf(fname, data, out_path=None):
         paginas, capa = _pdf_de_imagens(imagens, buf)
         return buf.getvalue(), paginas, capa
 
+def capa_primeira_pagina_pdf(data):
+    """Renderiza a 1ª página do PDF como capa JPEG (ou None)."""
+    try:
+        import pymupdf as fitz
+        with fitz.open(stream=data, filetype="pdf") as doc:
+            if not len(doc): return None
+            page = doc[0]
+            zoom = 900 / max(page.rect.width, 1)
+            pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom))
+            return pix.tobytes("jpeg", jpg_quality=85)
+    except Exception:
+        return None
+
 def _limpar_conversoes():
     try:
         CONV_DIR.mkdir(parents=True, exist_ok=True)
@@ -1755,10 +1768,16 @@ class Handler(BaseHTTPRequestHandler):
             err = validate_upload(cf, cdata, IMAGE_EXTS, MAX_IMAGE)
             if err: return self.send_html(page_contribute(conn, "Capa: " + err, True), 400)
             cover_id = store_file(conn, "capa", cf, cdata)
-        elif capa_convertida:
-            # HQ: a primeira página vira a capa
-            cover_id = store_file(conn, "capa", "capa.jpg", capa_convertida)
+        elif capa_convertida or data[:4] == b"%PDF":
+            # a primeira página vira a capa (HQ e PDF)
+            capa = capa_convertida or capa_primeira_pagina_pdf(data)
+            if capa:
+                cover_id = store_file(conn, "capa", "capa.jpg", capa)
         elif f.get("cover_url"):
+            baixada = baixar_capa_url(f["cover_url"][:500])
+            if baixada:
+                cover_id = store_file(conn, "capa", baixada[0], baixada[1])
+        if not cover_id and f.get("cover_url"):
             baixada = baixar_capa_url(f["cover_url"][:500])
             if baixada:
                 cover_id = store_file(conn, "capa", baixada[0], baixada[1])
