@@ -1070,14 +1070,15 @@ async function renderizar(n) {{
   const page = await pdf.getPage(n);
   const base = page.getViewport({{scale: 1}});
   const cheia = !!document.fullscreenElement;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const largura = cheia
-    ? Math.min(stage.clientWidth - 8, (window.innerHeight - 90) * base.width / base.height) * zoom
-    : Math.min(stage.clientWidth - 8, 980) * zoom;
-  const escala = (largura / base.width) * (window.devicePixelRatio || 1);
+    ? Math.min(window.innerWidth, window.innerHeight * base.width / base.height) * zoom
+    : Math.min(stage.clientWidth - 8, 760) * zoom;
+  const escala = (largura / base.width) * dpr;
   const vp = page.getViewport({{scale: escala}});
   const c = document.createElement("canvas");
   c.width = vp.width; c.height = vp.height;
-  c.style.width = (vp.width / (window.devicePixelRatio || 1)) + "px";
+  c.style.width = (vp.width / dpr) + "px";
   c.style.maxWidth = "100%"; c.style.height = "auto";
   c.style.boxShadow = "0 4px 24px rgba(0,0,0,.45)";
   await page.render({{canvasContext: c.getContext("2d"), viewport: vp}}).promise;
