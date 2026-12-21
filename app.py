@@ -2707,14 +2707,16 @@ class Handler(BaseHTTPRequestHandler):
                     base = re.sub(r"(?i)\b(coleção|colecao|box|completo|todos os livros)\b", "", _mt or titulo).strip(" -–") or titulo
                     itens = []
                     for i, (_t, _ps) in enumerate(_partes, 1):
+                        _nome_parte = re.sub(r"^\d+_", "", _t).replace("-", " ").strip()
+                        titulo_i = _nome_parte.title() if "_" in _t else f"{base} {i}"
                         _pdf = _pdf_de_paragrafos(_ps)
                         _tk = secrets.token_urlsafe(10)
                         (CONV_DIR / (_tk + ".pdf")).write_bytes(_pdf)
                         (CONV_DIR / (_tk + ".json")).write_text(json.dumps(
-                            {"nome": f"{base} {i}.pdf", "titulo": f"{base} {i}",
+                            {"nome": titulo_i + ".pdf", "titulo": titulo_i,
                              "paginas": 0, "autor": _ma, "serie": base, "volume": i},
                             ensure_ascii=False))
-                        itens.append((_tk, f"{base} {i}", len(_pdf)))
+                        itens.append((_tk, titulo_i, len(_pdf)))
                     return self.send_html(page_converter(separados=(base, _ma, itens)))
                 pdf_bytes = epub_para_pdf(data)
                 destino.write_bytes(pdf_bytes)
