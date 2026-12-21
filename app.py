@@ -748,7 +748,12 @@ footer{border-top:1px solid var(--border);margin-top:60px;padding:36px 0;color:v
 .avaliacao{display:flex;align-items:center;gap:14px;margin:14px 0}
 .estrelas button{background:none;border:none;font-size:1.5rem;color:var(--muted);cursor:pointer;padding:0 2px}
 .estrelas button:hover,.estrelas button.on{color:#e8b93e}
-.reader:fullscreen{background:var(--bg,#111);overflow-y:auto;padding:14px}
+.reader:fullscreen{background:#000;overflow:hidden;padding:0;display:flex;flex-direction:column}
+.reader:fullscreen .reader-bar{position:fixed;top:0;right:0;z-index:5;padding:10px;gap:8px}
+.reader:fullscreen .reader-bar>*{display:none}
+.reader:fullscreen #papel,.reader:fullscreen #noturno,.reader:fullscreen #tela-cheia{display:inline-block;opacity:.85}
+.reader:fullscreen .reader-progress,.reader:fullscreen .reader-dica{display:none}
+.reader:fullscreen .reader-stage{flex:1;display:flex;align-items:center;justify-content:center;overflow:hidden;touch-action:none}
 .reader-bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px}
 .reader-title{flex:1;min-width:140px}
 .reader-nav{display:flex;align-items:center;gap:8px}
@@ -1050,7 +1055,7 @@ def page_reader(conn, slug):
 <div class="reader-progress"><div id="bar"></div></div>
 <div class="reader-stage" id="stage"><p class="muted" id="loading">Carregando a primeira página…</p>
 </div>
-<p class="muted" style="text-align:center">Toque nas bordas, arraste pro lado ou use as setas do teclado pra passar de página.</p>
+<p class="muted reader-dica" style="text-align:center">Toque nas bordas, arraste pro lado ou use as setas do teclado pra passar de página.</p>
 </section>
 <script src="/static/pdf.min.js"></script>
 <script>
@@ -1123,6 +1128,8 @@ function aplicarPapel() {{
 document.getElementById("tela-cheia").onclick = () => {{
   const sec = document.querySelector(".reader");
   if (document.fullscreenElement) document.exitFullscreen();
+  document.getElementById("tela-cheia").textContent =
+    document.fullscreenElement ? "⛶ Tela cheia" : "✕ Sair";
   else if (sec.requestFullscreen) sec.requestFullscreen();
 }};
 document.addEventListener("fullscreenchange", () => {{
@@ -1166,13 +1173,48 @@ document.addEventListener("keydown", e => {{
   if (e.key === "ArrowRight" || e.key === " ") mostrar(atual + 1);
   if (e.key === "ArrowLeft") mostrar(atual - 1);
 }});
-let x0 = null;
-stage.addEventListener("touchstart", e => x0 = e.touches[0].clientX, {{passive: true}});
+let x0 = null, escala = 1, panX = 0, panY = 0, pinca0 = 0, escala0 = 1, pan0 = null;
+function aplicarTransform() {{
+  const c = stage.querySelector("canvas");
+  if (c) c.style.transform = "translate(" + panX + "px," + panY + "px) scale(" + escala + ")";
+}}
+function resetZoom() {{ escala = 1; panX = 0; panY = 0; aplicarTransform(); }}
+const _mostrarZoom = mostrar;
+mostrar = async n => {{ resetZoom(); await _mostrarZoom(n); aplicarTransform(); }};
+stage.addEventListener("touchstart", e => {{
+  if (e.touches.length === 2) {{
+    pinca0 = Math.hypot(e.touches[0].clientX - e.touches[1].clientX,
+                        e.touches[0].clientY - e.touches[1].clientY);
+    escala0 = escala;
+  }} else if (e.touches.length === 1) {{
+    x0 = e.touches[0].clientX;
+    pan0 = {{x: e.touches[0].clientX - panX, y: e.touches[0].clientY - panY}};
+  }}
+}}, {{passive: true}});
+stage.addEventListener("touchmove", e => {{
+  if (e.touches.length === 2 && pinca0) {{
+    const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX,
+                         e.touches[0].clientY - e.touches[1].clientY);
+    escala = Math.min(4, Math.max(1, escala0 * d / pinca0));
+    if (escala === 1) {{ panX = 0; panY = 0; }}
+    aplicarTransform();
+  }} else if (e.touches.length === 1 && escala > 1 && pan0) {{
+    panX = e.touches[0].clientX - pan0.x;
+    panY = e.touches[0].clientY - pan0.y;
+    aplicarTransform();
+  }}
+}}, {{passive: true}});
 stage.addEventListener("touchend", e => {{
-  if (x0 === null) return;
+  if (e.touches.length) return;
+  pinca0 = 0;
+  if (x0 === null || escala > 1) {{ x0 = null; return; }}
   const dx = e.changedTouches[0].clientX - x0; x0 = null;
   if (Math.abs(dx) > 50) mostrar(atual + (dx < 0 ? 1 : -1));
 }}, {{passive: true}});
+stage.addEventListener("dblclick", () => {{
+  escala = escala > 1 ? 1 : 2; if (escala === 1) {{ panX = 0; panY = 0; }}
+  aplicarTransform();
+}});
 stage.addEventListener("click", e => {{
   const r = stage.getBoundingClientRect(), x = e.clientX - r.left;
   if (x < r.width * 0.25) mostrar(atual - 1);
