@@ -65,18 +65,26 @@ def _extrair_imagens(fname, data, tmp):
         src = tmp / "entrada.cbr"; src.write_bytes(data)
         out = tmp / "extraido"; out.mkdir()
         # p7zip antigo não abre RAR5; tenta várias ferramentas
-        tentativas = [["7z", "x", "-y", f"-o{out}", str(src)],
-                      ["bsdtar", "-xf", str(src), "-C", str(out)],
+        tentativas = [["7zz", "x", "-y", f"-o{out}", str(src)],
                       ["unrar", "x", "-y", str(src), str(out) + "/"],
-                      ["7zz", "x", "-y", f"-o{out}", str(src)]]
+                      ["7z", "x", "-y", f"-o{out}", str(src)],
+                      ["bsdtar", "-xf", str(src), "-C", str(out)]]
         abriu = False
         for cmd in tentativas:
             try:
                 r = subprocess.run(cmd, capture_output=True, timeout=600)
             except (FileNotFoundError, subprocess.TimeoutExpired):
                 continue
-            if any(fp.is_file() for fp in out.rglob("*")):
-                abriu = True; break
+            arquivos = [fp for fp in out.rglob("*") if fp.is_file()
+                        and fp.suffix.lower() in IMG_EXTS]
+            if arquivos:
+                try:
+                    from PIL import Image as _Im
+                    _im = _Im.open(arquivos[0]); _im.verify()
+                    abriu = True; break
+                except Exception:
+                    for fp in out.rglob("*"):
+                        if fp.is_file(): fp.unlink(missing_ok=True)
         if not abriu:
             raise ValueError("não consegui abrir este CBR (arquivo corrompido ou protegido por senha?)")
         for fp in out.rglob("*"):
