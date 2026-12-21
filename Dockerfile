@@ -1,5 +1,5 @@
 FROM python:3.12-slim
-RUN apt-get update && apt-get install -y --no-install-recommends p7zip-full \
+RUN apt-get update && apt-get install -y --no-install-recommends p7zip-full libarchive-tools unrar-free \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir pillow
 WORKDIR /app

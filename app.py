@@ -64,9 +64,20 @@ def _extrair_imagens(fname, data, tmp):
     elif ext == ".cbr" or data[:4] == b"Rar!":
         src = tmp / "entrada.cbr"; src.write_bytes(data)
         out = tmp / "extraido"; out.mkdir()
-        r = subprocess.run(["7z", "x", "-y", f"-o{out}", str(src)],
-                           capture_output=True, timeout=600)
-        if r.returncode != 0:
+        # p7zip antigo não abre RAR5; tenta várias ferramentas
+        tentativas = [["7z", "x", "-y", f"-o{out}", str(src)],
+                      ["bsdtar", "-xf", str(src), "-C", str(out)],
+                      ["unrar", "x", "-y", str(src), str(out) + "/"],
+                      ["7zz", "x", "-y", f"-o{out}", str(src)]]
+        abriu = False
+        for cmd in tentativas:
+            try:
+                r = subprocess.run(cmd, capture_output=True, timeout=600)
+            except (FileNotFoundError, subprocess.TimeoutExpired):
+                continue
+            if any(fp.is_file() for fp in out.rglob("*")):
+                abriu = True; break
+        if not abriu:
             raise ValueError("não consegui abrir este CBR (arquivo corrompido ou protegido por senha?)")
         for fp in out.rglob("*"):
             if fp.is_file() and fp.suffix.lower() in IMG_EXTS:
@@ -1731,12 +1742,13 @@ class Handler(BaseHTTPRequestHandler):
             err = validate_upload(cf, cdata, IMAGE_EXTS, MAX_IMAGE)
             if err: return self.send_html(page_contribute(conn, "Capa: " + err, True), 400)
             cover_id = store_file(conn, "capa", cf, cdata)
+        elif capa_convertida:
+            # HQ: a primeira página vira a capa
+            cover_id = store_file(conn, "capa", "capa.jpg", capa_convertida)
         elif f.get("cover_url"):
             baixada = baixar_capa_url(f["cover_url"][:500])
             if baixada:
                 cover_id = store_file(conn, "capa", baixada[0], baixada[1])
-        if not cover_id and capa_convertida:
-            cover_id = store_file(conn, "capa", "capa.jpg", capa_convertida)
         if not cover_id:
             cover_id = store_file(conn, "capa", slugify(title) + ".svg", cover_svg(title, author))
         a = get_or_create_author(conn, author)
