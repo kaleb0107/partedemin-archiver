@@ -51,7 +51,7 @@ def _extrair_imagens(fname, data, tmp):
     """Retorna lista de (nome, bytes) de imagens do CBR/CBZ, ordenadas."""
     ext = Path(fname).suffix.lower()
     imagens = []
-    if ext == ".cbz" or data[:2] == b"PK":
+    if data[:2] == b"PK" or (ext == ".cbz" and data[:4] != b"Rar!"): 
         with zipfile.ZipFile(io.BytesIO(data)) as z:
             infos = [i for i in z.infolist()
                      if Path(i.filename).suffix.lower() in IMG_EXTS
@@ -61,7 +61,7 @@ def _extrair_imagens(fname, data, tmp):
                 raise ValueError("arquivo grande demais depois de aberto")
             for i in infos:
                 imagens.append((i.filename, z.read(i)))
-    elif ext == ".cbr" or data[:4] == b"Rar!":
+    elif data[:4] == b"Rar!" or ext in (".cbr", ".cbz"):
         src = tmp / "entrada.cbr"; src.write_bytes(data)
         out = tmp / "extraido"; out.mkdir()
         # p7zip antigo não abre RAR5; tenta várias ferramentas
