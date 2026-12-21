@@ -43,48 +43,129 @@ def _http_json(url, timeout=10):
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode("utf-8","ignore"))
 
-def buscar_metadados(q):
-    q=q.strip()[:120]
-    if len(q)<3: return []
+def _norm(t):
+    t=unicodedata.normalize("NFKD",str(t).lower())
+    return re.sub(r"[^a-z0-9 ]"," ", "".join(c for c in t if not unicodedata.combining(c))).split()
+
+def _sim(a,b):
+    A,B=set(_norm(a)),set(_norm(b))
+    if not A or not B: return 0
+    return len(A&B)/max(len(A),len(B))
+
+def _queries(q):
+    base=q.strip()
+    simple=re.sub(r"(?i)[\-–—:]?\s*(volume|vol\.?|tomo|parte|cap[ií]tulo)\s*\d+.*$","",base).strip(" -–—:")
+    out=[base]
+    if simple and simple.lower()!=base.lower(): out.append(simple)
+    return out
+
+def _ol(q):
     url=("https://openlibrary.org/search.json?limit=8&fields=title,author_name,"
          "first_publish_year,cover_i,isbn,language,publisher,subject,key&q="
          +urllib.parse.quote(q))
     try: docs=_http_json(url).get("docs",[])
     except Exception: return []
-    out=[]; seen=set()
+    out=[]
     for d in docs:
         title=(d.get("title") or "").strip()
-        author=", ".join(d.get("author_name") or [])[:120]
-        if not title or (title.lower(),author.lower()) in seen: continue
-        seen.add((title.lower(),author.lower()))
-        cover=(f"https://covers.openlibrary.org/b/id/{d['cover_i']}-L.jpg"
-               if d.get("cover_i") else "")
+        if not title: continue
         langs=d.get("language") or []
-        lang="Português" if "por" in langs else ("Inglês" if "eng" in langs else "")
-        out.append({"title":title,"author":author,
+        out.append({"title":title,"author":", ".join(d.get("author_name") or [])[:120],
             "year":d.get("first_publish_year") or "",
-            "cover":cover,"isbn":(d.get("isbn") or [""])[0],
+            "cover":(f"https://covers.openlibrary.org/b/id/{d['cover_i']}-L.jpg" if d.get("cover_i") else ""),
+            "isbn":(d.get("isbn") or [""])[0],
             "publisher":(d.get("publisher") or [""])[0][:120],
-            "language":lang,"subjects":(d.get("subject") or [])[:8],
-            "key":d.get("key") or "","synopsis":""})
-        if len(out)>=6: break
-    # sinopse dos 3 primeiros (descricao da obra)
+            "language":"Português" if "por" in langs else ("Inglês" if "eng" in langs else ""),
+            "subjects":(d.get("subject") or [])[:8],"key":d.get("key") or "","synopsis":"",
+            "fonte":"Open Library"})
+    return out
+
+def _mangadex(q):
+    url=("https://api.mangadex.org/manga?limit=5&includes[]=cover_art&includes[]=author"
+         "&includes[]=artist&order[relevance]=desc&title="+urllib.parse.quote(q))
+    try: data=_http_json(url).get("data",[])
+    except Exception: return []
+    out=[]
+    for m in data:
+        at=m.get("attributes",{}); titles=at.get("title",{})
+        alts={}
+        for a in at.get("altTitles",[]):
+            for k,v in a.items(): alts.setdefault(k,v)
+        title=alts.get("pt-br") or titles.get("en") or next(iter(titles.values()),"")
+        if not title: continue
+        desc=at.get("description",{})
+        syn=desc.get("pt-br") or desc.get("en") or ""
+        cover=""; authors=[]
+        for rel in m.get("relationships",[]):
+            if rel.get("type")=="cover_art":
+                fn=(rel.get("attributes") or {}).get("fileName")
+                if fn: cover=f"https://uploads.mangadex.org/covers/{m['id']}/{fn}.512.jpg"
+            if rel.get("type") in ("author","artist"):
+                nm=(rel.get("attributes") or {}).get("name")
+                if nm and nm not in authors: authors.append(nm)
+        out.append({"title":title,"author":", ".join(authors)[:120],
+            "year":at.get("year") or "","cover":cover,"isbn":"","publisher":"",
+            "language":"Português" if "pt-br" in alts else "",
+            "subjects":["comics","manga"],"key":"","synopsis":str(syn)[:2000],
+            "fonte":"MangaDex"})
+    return out
+
+def _google_books(q):
+    url=("https://www.googleapis.com/books/v1/volumes?maxResults=5&q="
+         +urllib.parse.quote(q))
+    try: items=_http_json(url,timeout=8).get("items",[])
+    except Exception: return []
+    out=[]
+    for it in items:
+        v=it.get("volumeInfo",{}); title=(v.get("title") or "").strip()
+        if not title: continue
+        img=(v.get("imageLinks") or {}).get("thumbnail","").replace("http://","https://")
+        isbn=""
+        for x in v.get("industryIdentifiers",[]):
+            if x.get("type","").startswith("ISBN"): isbn=x.get("identifier",""); break
+        out.append({"title":title,"author":", ".join(v.get("authors") or [])[:120],
+            "year":(v.get("publishedDate") or "")[:4],"cover":img,"isbn":isbn,
+            "publisher":(v.get("publisher") or "")[:120],
+            "language":"Português" if v.get("language")=="pt" else "",
+            "subjects":(v.get("categories") or [])[:8],"key":"",
+            "synopsis":(v.get("description") or "")[:2000],"fonte":"Google Books"})
+    return out
+
+def buscar_metadados(q):
+    q=q.strip()[:120]
+    if len(q)<3: return []
+    candidatos=[]
+    for query in _queries(q):
+        candidatos+=_ol(query)
+    candidatos+=_mangadex(_queries(q)[-1])
+    if len(candidatos)<3: candidatos+=_google_books(q)
+    # dedupe + ranking por semelhanca com a busca e presenca de capa
+    seen=set(); out=[]
+    for c in candidatos:
+        k=(" ".join(_norm(c["title"]))," ".join(_norm(c["author"])))
+        if k in seen: continue
+        seen.add(k)
+        c["_score"]=_sim(q,c["title"])*2+(0.5 if c["cover"] else 0)+(0.3 if c["author"] else 0)
+        out.append(c)
+    out.sort(key=lambda c:-c["_score"])
+    out=[c for c in out if c["_score"]>=0.4][:6]
     for item in out[:3]:
-        if not item["key"]: continue
-        try:
-            w=_http_json("https://openlibrary.org"+item["key"]+".json",timeout=8)
-            desc=w.get("description") or ""
-            if isinstance(desc,dict): desc=desc.get("value") or ""
-            item["synopsis"]=str(desc).strip()[:2000]
-        except Exception: pass
-    for item in out: item.pop("key",None)
+        if item.get("key") and not item["synopsis"]:
+            try:
+                w=_http_json("https://openlibrary.org"+item["key"]+".json",timeout=8)
+                desc=w.get("description") or ""
+                if isinstance(desc,dict): desc=desc.get("value") or ""
+                item["synopsis"]=str(desc).strip()[:2000]
+            except Exception: pass
+    for item in out:
+        item.pop("key",None); item.pop("_score",None)
     return out
 
 def baixar_capa_url(url):
     """Baixa capa só de hosts conhecidos, validando imagem. Retorna (nome,bytes) ou None."""
     try:
         host=urllib.parse.urlparse(url).hostname or ""
-        if host not in ("covers.openlibrary.org",): return None
+        if host not in ("covers.openlibrary.org","uploads.mangadex.org","books.google.com","books.googleusercontent.com"): return None
         req=urllib.request.Request(url, headers={"User-Agent":"PartedeminArchiver/1.0"})
         with urllib.request.urlopen(req, timeout=20) as r:
             data=r.read(MAX_IMAGE+1)
@@ -884,7 +965,7 @@ SCRIPT_BUSCA = '''
      \'<span><strong>\'+esc(it.title)+\'</strong><br><small style="color:var(--muted)">\'+esc(it.author)+(it.year?\' · \'+it.year:\'\')+\'</small></span></button>\'}).join(\'\');
    box.querySelectorAll(\'button[data-i]\').forEach(function(b){
     b.onclick=function(){var it=items[+b.dataset.i];
-     title.value=it.title;
+     var vol=title.value.match(/(volume|vol\.?|tomo)\s*\d+/i);title.value=it.title+((vol&&!/volume|vol\.|tomo/i.test(it.title))?' - '+vol[0].replace(/^vol\.?/i,'Volume'):'');
      if(it.author)document.getElementById(\'author\').value=it.author;
      if(it.year)document.getElementById(\'year\').value=it.year;
      if(it.synopsis)document.getElementById(\'synopsis\').value=it.synopsis;
