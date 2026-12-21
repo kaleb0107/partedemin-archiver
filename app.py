@@ -1915,15 +1915,70 @@ def parse_multipart(body, content_type):
     return fields, files
 
 RATE = defaultdict(deque)
+RATE_LOCK = threading.Lock()
 def rate_limited(ip, bucket, limit, window=3600):
-    now = time.time(); q = RATE[(ip, bucket)]
-    while q and q[0] < now - window: q.popleft()
-    if len(q) >= limit: return True
-    q.append(now); return False
+    now = time.time()
+    with RATE_LOCK:
+        if len(RATE) > 20000: RATE.clear()
+        q = RATE[(ip, bucket)]
+        while q and q[0] < now - window: q.popleft()
+        if len(q) >= limit: return True
+        q.append(now); return False
+def hits(ip, bucket, window):
+    now = time.time()
+    with RATE_LOCK:
+        q = RATE[(ip, bucket)]
+        while q and q[0] < now - window: q.popleft()
+        return len(q)
+def captcha_ok(value):
+    try:
+        exp, sig = value.rsplit(".", 1)
+        good = hmac.new(SECRET.encode(), ("humano:" + exp).encode(), hashlib.sha256).hexdigest()
+        return hmac.compare_digest(sig, good) and int(exp) > time.time()
+    except Exception:
+        return False
+def captcha_cookie():
+    exp = str(int(time.time()) + 2 * 3600)
+    sig = hmac.new(SECRET.encode(), ("humano:" + exp).encode(), hashlib.sha256).hexdigest()
+    return f"{exp}.{sig}"
 
 # ---------------------------------------------------------------- servidor
 class Handler(BaseHTTPRequestHandler):
-    server_version = "PartedeminArchiver/1.0"
+    server_version = "Partedemin"
+    sys_version = ""
+    timeout = 60
+    def client_ip(self):
+        xff = self.headers.get("X-Forwarded-For") or ""
+        if xff: return xff.split(",")[0].strip()[:45]
+        return self.client_address[0]
+    def humano_ok(self):
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            if part.strip().startswith("pa_humano="):
+                return captcha_ok(part.strip()[len("pa_humano="):])
+        return False
+    def suspeito(self):
+        ip = self.client_ip()
+        ua = (self.headers.get("User-Agent") or "").lower()
+        if any(b in ua for b in ("googlebot", "bingbot", "duckduckbot")):
+            return False
+        rapido = hits(ip, "geral", 60)
+        if rapido > 150: return True
+        if rapido > 40 and any(b in ua for b in
+                ("bot", "crawl", "spider", "scrapy", "curl", "wget", "python-requests", "headless")):
+            return True
+        if rapido > 60 and not ua: return True
+        return False
+    def pagina_captcha(self):
+        a, b = secrets.randbelow(8) + 2, secrets.randbelow(8) + 2
+        token = hmac.new(SECRET.encode(), f"captcha:{a+b}".encode(), hashlib.sha256).hexdigest()[:24]
+        body = f"""<section class="wrap" style="max-width:520px;margin:60px auto;text-align:center">
+<h1>Calma aí 🌻</h1><p>Notamos muita movimentação vinda da sua conexão. Pra confirmar que você é uma pessoa de verdade, responda:</p>
+<form method="post" action="/verificar-humano">
+<p style="font-size:28px"><strong>{a} + {b} = ?</strong></p>
+<input name="resposta" inputmode="numeric" required style="font-size:20px;padding:10px;width:120px;text-align:center">
+<input type="hidden" name="token" value="{token}">
+<p><button class="btn" type="submit">Confirmar e continuar</button></p></form></section>"""
+        self.send_html(layout("Verificação", body), 429)
     def log_message(self, *args): pass
     def send_html(self, body, status=200, headers=None):
         data = body.encode() if isinstance(body, str) else body
@@ -1933,6 +1988,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "SAMEORIGIN")
         self.send_header("Referrer-Policy", "same-origin")
+        self.send_header("Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data: https:; media-src 'self' https:; "
+            "style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; "
+            "frame-ancestors 'self'; base-uri 'self'; form-action 'self'")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        self.send_header("Strict-Transport-Security", "max-age=31536000")
         for k, v in (headers or {}).items(): self.send_header(k, v)
         self.end_headers(); self.wfile.write(data)
     def send_bytes(self, data, content_type="application/octet-stream", status=200):
@@ -1961,6 +2022,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
+        _p = parsed.path.rstrip("/") or "/"
+        if not _p.startswith(("/static", "/arquivo", "/capa", "/ler-arquivo", "/robots", "/sitemap")):
+            rate_limited(self.client_ip(), "geral", 100000, 60)
+            if self.suspeito() and not self.humano_ok() and not self.session():
+                return self.pagina_captcha()
         path, q = parsed.path.rstrip("/") or "/", urllib.parse.parse_qs(parsed.query)
         conn = db()
         try:
@@ -2060,7 +2126,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_html(xml, headers={"Content-Type": "application/xml"})
             if path == "/api/buscar-livro":
                 q = urllib.parse.parse_qs(parsed.query).get("q", [""])[0]
-                if rate_limited(self.client_address[0], "metadados", 60):
+                if rate_limited(self.client_ip(), "metadados", 60):
                     return self.send_html("[]", headers={"Content-Type":"application/json"}, status=429)
                 return self.send_html(json.dumps(buscar_metadados(q), ensure_ascii=False),
                     headers={"Content-Type":"application/json; charset=utf-8"})
@@ -2105,6 +2171,13 @@ class Handler(BaseHTTPRequestHandler):
             if m: return self.serve_file(conn, int(m.group(2)), download=True, kind=m.group(1))
             m = re.match(r"^/denunciar/(livro|podcast)/(\d+)$", path)
             if m: return self.send_html(page_report(m.group(1), int(m.group(2))))
+            if path == "/verificar-humano":
+                resp = fields.get("resposta", "").strip()
+                good = hmac.new(SECRET.encode(), f"captcha:{resp}".encode(), hashlib.sha256).hexdigest()[:24]
+                if resp.isdigit() and hmac.compare_digest(fields.get("token", ""), good):
+                    return self.redirect("/", {"Set-Cookie":
+                        f"pa_humano={captcha_cookie()}; Path=/; HttpOnly; SameSite=Lax; Max-Age=7200"})
+                return self.pagina_captcha()
             if path == "/admin/login": return self.send_html(page_admin_login())
             if path == "/admin/sair":
                 return self.redirect("/", {"Set-Cookie": "pa_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"})
@@ -2124,7 +2197,7 @@ class Handler(BaseHTTPRequestHandler):
             conn.close()
 
     def _count_download(self, conn, file_id, kind):
-        ip_hash = hashlib.sha256((self.client_address[0] + SECRET).encode()).hexdigest()
+        ip_hash = hashlib.sha256((self.client_ip() + SECRET).encode()).hexdigest()
         if kind == "livro":
             bf = conn.execute("SELECT book_id FROM book_files WHERE file_id=?", (file_id,)).fetchone()
             if bf:
@@ -2230,7 +2303,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_html(layout("Arquivo indisponível",
                 '<p class="empty">Este arquivo está indisponível no momento.</p>'), 404)
         if download:
-            ip_hash = hashlib.sha256((self.client_address[0] + SECRET).encode()).hexdigest()
+            ip_hash = hashlib.sha256((self.client_ip() + SECRET).encode()).hexdigest()
             if kind == "livro":
                 bf = conn.execute("SELECT book_id FROM book_files WHERE file_id=?", (file_id,)).fetchone()
                 if bf:
@@ -2270,7 +2343,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
-        ip = self.client_address[0]
+        ip = self.client_ip()
         conn = db()
         try:
             ctype = self.headers.get("Content-Type", "")
@@ -2317,7 +2390,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_html(page_report(m.group(1), int(m.group(2)),
                     "Denúncia registrada. Obrigado por ajudar a manter o arquivo livre e legal."))
             if path == "/admin/login":
-                if rate_limited(ip, "login", 10, 900):
+                if rate_limited(ip, "login", 5, 900):
                     return self.send_html(page_admin_login("Muitas tentativas. Aguarde 15 minutos."), 429)
                 admin = conn.execute("SELECT * FROM administrators WHERE username=?",
                                      (fields.get("username", ""),)).fetchone()
@@ -2325,6 +2398,7 @@ class Handler(BaseHTTPRequestHandler):
                     cookie = session_cookie(admin["username"])
                     return self.redirect("/admin", {"Set-Cookie":
                         f"pa_session={cookie}; Path=/; HttpOnly; SameSite=Lax; Max-Age=28800"})
+                time.sleep(1.5)
                 return self.send_html(page_admin_login("Usuário ou senha incorretos."), 401)
             # rotas administrativas (exigem sessão + CSRF)
             if path.startswith("/admin/"):
@@ -2660,7 +2734,10 @@ def main():
     threading.Thread(target=_organizador_periodico, daemon=True).start()
     print(f"Partedemin Archiver em http://localhost:{PORT}")
     print("Conhecimento não deve encontrar barreiras.")
-    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+    _srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    _srv.daemon_threads = True
+    _srv.request_queue_size = 128
+    _srv.serve_forever()
 
 if __name__ == "__main__":
     main()
