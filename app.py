@@ -96,34 +96,40 @@ def _extrair_imagens(fname, data, tmp):
     imagens.sort(key=lambda x: _natural_key(x[0]))
     return imagens
 
-def _pdf_de_imagens(imagens, out, max_w=1600, quality=80, embed_max=700_000):
-    """Escreve PDF página a página (JPEG embutido), sem guardar tudo na RAM.
-    imagens: iterável de (nome, bytes). Retorna (n_paginas, capa_jpg|None)."""
+def _preparar_pagina(item, max_w, quality, embed_max):
     from PIL import Image
+    nome, raw = item
+    try:
+        img = Image.open(io.BytesIO(raw))
+        fmt, mode, size = img.format, img.mode, img.size
+        if fmt == "JPEG" and mode == "RGB" and size[0] <= max_w and len(raw) <= embed_max:
+            return raw, size[0], size[1]  # embute original sem decodificar: rapido
+        img.load()
+    except Exception:
+        return None
+    if img.mode not in ("RGB", "L"):
+        img = img.convert("RGB")
+    if img.width > max_w:
+        img = img.resize((max_w, int(img.height * max_w / img.width)), Image.BILINEAR)
+    buf = io.BytesIO(); img.convert("RGB").save(buf, "JPEG", quality=quality)
+    return buf.getvalue(), img.size[0], img.size[1]
+
+def _pdf_de_imagens(imagens, out, max_w=1800, quality=80, embed_max=1_200_000):
+    """Escreve PDF página a página (JPEG embutido). Páginas preparadas em
+    paralelo (4 threads) e embutidas na ordem."""
+    from concurrent.futures import ThreadPoolExecutor
+    lista = list(imagens)
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        prontas = list(ex.map(lambda it: _preparar_pagina(it, max_w, quality, embed_max), lista))
     offsets = []
     def obj(n, body):
         offsets.append((n, out.tell()))
         out.write(f"{n} 0 obj\n".encode()); out.write(body); out.write(b"\nendobj\n")
     out.write(b"%PDF-1.4\n")
-    paginas = []  # (page_obj, w, h)
-    capa = None; n = 3
-    for nome, raw in imagens:
-        try:
-            img = Image.open(io.BytesIO(raw)); img.load()
-        except Exception:
-            continue
-        if img.format == "JPEG" and img.mode in ("RGB", "L") and img.width <= max_w and len(raw) <= embed_max:
-            jpg = raw; w, h = img.size  # embute o original: muito mais rápido
-            if img.mode == "L":
-                buf = io.BytesIO(); img.convert("RGB").save(buf, "JPEG", quality=85)
-                jpg = buf.getvalue()
-        else:
-            if img.mode not in ("RGB", "L"):
-                img = img.convert("RGB")
-            if img.width > max_w:
-                img = img.resize((max_w, int(img.height * max_w / img.width)))
-            buf = io.BytesIO(); img.convert("RGB").save(buf, "JPEG", quality=quality)
-            jpg = buf.getvalue(); w, h = img.size
+    paginas = []; capa = None; n = 3
+    for pronta in prontas:
+        if not pronta: continue
+        jpg, w, h = pronta
         if capa is None: capa = jpg
         img_obj, cont_obj, page_obj = n, n + 1, n + 2; n += 3
         obj(img_obj, f"<< /Type /XObject /Subtype /Image /Width {w} /Height {h} "
@@ -142,8 +148,7 @@ def _pdf_de_imagens(imagens, out, max_w=1600, quality=80, embed_max=700_000):
                       f"/Contents {cont_obj} 0 R >>".encode())
     obj(2, f"<< /Type /Pages /Kids [{kids}] /Count {len(paginas)} >>".encode())
     obj(1, b"<< /Type /Catalog /Pages 2 0 R >>")
-    xref_pos = out.tell()
-    total = n
+    xref_pos = out.tell(); total = n
     out.write(f"xref\n0 {total}\n".encode())
     out.write(b"0000000000 65535 f \n")
     pos = dict(offsets)
