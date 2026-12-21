@@ -1678,11 +1678,38 @@ capa, autor e sinopse.</p>"""
 Depois você pode baixar, ler na hora ou enviar direto para a biblioteca.</p>
 {f'<div class="notice {"error" if error else "ok"}">{esc(msg)}</div>' if msg else ''}
 {bloco}
-<form class="form" method="post" action="/converter" enctype="multipart/form-data">
+<form class="form" id="form-converter" method="post" action="/converter" enctype="multipart/form-data">
 <label for="hqfile">Arquivo CBR ou CBZ * (até 500 MB)</label>
 <input id="hqfile" name="hqfile" type="file" accept="*/*" required>
+<div id="conv-prog" style="display:none;margin:14px 0">
+<div style="background:#26282f;border-radius:8px;height:22px;overflow:hidden">
+<div id="conv-barra" style="background:#9B83FF;height:100%;width:0%;transition:width .2s"></div></div>
+<p id="conv-texto" style="margin:8px 0 0;font-size:15px"></p></div>
 <button class="btn" type="submit">Converter para PDF</button>
 </form>
+<script>
+document.getElementById('form-converter').addEventListener('submit',function(e){{
+  e.preventDefault();
+  var f=e.target, arq=document.getElementById('hqfile').files[0];
+  if(!arq){{f.submit();return;}}
+  var prog=document.getElementById('conv-prog'),barra=document.getElementById('conv-barra'),
+      txt=document.getElementById('conv-texto');
+  prog.style.display='block';
+  var total=(arq.size/1048576).toFixed(1);
+  var xhr=new XMLHttpRequest();
+  xhr.open('POST','/converter');
+  xhr.upload.onprogress=function(ev){{
+    if(!ev.lengthComputable)return;
+    var mb=(ev.loaded/1048576).toFixed(1), pct=Math.round(ev.loaded/ev.total*100);
+    barra.style.width=pct+'%';
+    txt.textContent=mb+' MB de '+total+' MB carregando… '+pct+'%';
+    if(pct>=100)txt.textContent='Enviado! Convertendo no servidor… 📚';
+  }};
+  xhr.onload=function(){{document.open();document.write(xhr.responseText);document.close();}};
+  xhr.onerror=function(){{txt.textContent='Falhou a conexão, tenta de novo.';}};
+  xhr.send(new FormData(f));
+}});
+</script>
 <p style="color:var(--muted);font-size:14px;margin-top:20px">Dica: no Enviar obra também
 aceitamos CBR/CBZ direto — a conversão acontece sozinha na hora de publicar.</p>
 </section>"""
