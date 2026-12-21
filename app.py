@@ -516,7 +516,7 @@ CREATE TABLE IF NOT EXISTS books(id INTEGER PRIMARY KEY, title TEXT NOT NULL,
   created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS book_categories(book_id INTEGER REFERENCES books(id) ON DELETE CASCADE,
   category_id INTEGER REFERENCES categories(id), PRIMARY KEY(book_id, category_id));
-CREATE TABLE IF NOT EXISTS book_files(book_id INTEGER REFERENCES books(id) ON DELETE CASCADE,
+CREATE TABLE IF NOT EXISTS book_files(book_id INTEGER REFERENCES books(id) ON DELETE CASCADE, edition TEXT DEFAULT '',
   file_id INTEGER REFERENCES files(id), format TEXT NOT NULL, PRIMARY KEY(book_id, file_id));
 CREATE TABLE IF NOT EXISTS podcasts(id INTEGER PRIMARY KEY, title TEXT NOT NULL,
   slug TEXT UNIQUE NOT NULL, program TEXT DEFAULT '', creator TEXT NOT NULL,
@@ -640,6 +640,9 @@ def init_db():
     cols = [r[1] for r in conn.execute("PRAGMA table_info(books)")]
     if "reads" not in cols:
         conn.execute("ALTER TABLE books ADD COLUMN reads INTEGER DEFAULT 0")
+    bf_cols = [r[1] for r in conn.execute("PRAGMA table_info(book_files)")]
+    if "edition" not in bf_cols:
+        conn.execute("ALTER TABLE book_files ADD COLUMN edition TEXT DEFAULT ''")
     if "serie" not in cols:
         conn.execute("ALTER TABLE books ADD COLUMN serie TEXT DEFAULT ''")
     for r in conn.execute("SELECT id,title FROM books WHERE serie='' OR serie IS NULL").fetchall():
@@ -849,7 +852,7 @@ Encontrou algo sem autorização? Use o botão “Denunciar” na página da obr
 BOOK_SELECT = """SELECT b.*, a.name AS author_name, a.slug AS author_slug,
  (SELECT GROUP_CONCAT(c.name, ', ') FROM book_categories bc JOIN categories c ON c.id=bc.category_id
   WHERE bc.book_id=b.id) AS categories,
- (SELECT GROUP_CONCAT(bf.format, ', ') FROM book_files bf WHERE bf.book_id=b.id) AS formats
+ (SELECT GROUP_CONCAT(bf.format, ', ') FROM book_files bf WHERE bf.book_id=b.id) AS formats, (SELECT COUNT(*) FROM book_files bf2 WHERE bf2.book_id=b.id) AS n_files
  FROM books b JOIN authors a ON a.id=b.author_id"""
 
 def book_card(b):
@@ -859,7 +862,7 @@ def book_card(b):
 <div class="body"><h3><a href="/livros/{b['slug']}">{esc(b['title'])}</a></h3>
 <div class="meta"><a href="/autores/{b['author_slug']}">{esc(b['author_name'])}</a>
 {f" · {b['year']}" if b['year'] else ''}<br>{esc(b['categories'] or '')}
-{f" · {esc(b['formats'])}" if b['formats'] else ''} · ↓ {b['downloads']} · 📖 {b['reads']}</div></div></article>"""
+{f" · {esc(b['formats'])}" if b['formats'] else ''} · ↓ {b['downloads']} · 📖 {b['reads']}{' · 📚 ' + str(b['n_files']) + ' edições' if b['n_files'] > 1 else ''}</div></div></article>"""
 
 def podcast_card(p):
     cover = f"/arquivo/{p['cover_file_id']}" if p["cover_file_id"] else f"/capa/{p['slug']}.svg"
@@ -997,7 +1000,7 @@ def page_books(conn, q):
 def page_book(conn, slug):
     b = conn.execute(BOOK_SELECT + " WHERE b.slug=?", (slug,)).fetchone()
     if not b: return None
-    files = conn.execute("""SELECT bf.format, f.* FROM book_files bf
+    files = conn.execute("""SELECT bf.format, bf.edition AS bf_edition, f.* FROM book_files bf
         JOIN files f ON f.id=bf.file_id WHERE bf.book_id=?""", (b["id"],)).fetchall()
     same_author = conn.execute(BOOK_SELECT + " WHERE b.author_id=? AND b.id<>? LIMIT 6",
                                (b["author_id"], b["id"])).fetchall()
@@ -1008,7 +1011,8 @@ def page_book(conn, slug):
     volumes = conn.execute(BOOK_SELECT + " WHERE b.serie=? ORDER BY b.title", (b["serie"],)).fetchall() if b["serie"] else []
     av = conn.execute("SELECT COALESCE(AVG(nota),0) media, COUNT(*) votos FROM avaliacoes WHERE book_id=?", (b["id"],)).fetchone()
     downloads = "".join(
-        f'<p><a class="btn" href="/download/livro/{f["id"]}">↓ Baixar {esc(f["format"])}'
+        f'<p>{f"<strong>{esc(f['bf_edition'])}</strong><br>" if len(files) > 1 and f["bf_edition"] else ""}'
+        f'<a class="btn" href="/download/livro/{f["id"]}">↓ Baixar {esc(f["format"])}'
         f' <small>({human_size(f["size"])})</small></a>'
         + (f' <a class="btn ghost" href="/ler/{b["slug"]}">📖 Ler online</a>'
            if f["format"] == "PDF" else "")
@@ -1479,7 +1483,7 @@ permita a distribuição gratuita.</p>
 <div><label for="isbn">ISBN (opcional)</label><input id="isbn" name="isbn"></div></div>
 <label for="cover">Capa (JPG/PNG/WEBP, opcional — geramos uma se não enviar)</label>
 <input id="cover" name="cover" type="file" accept=".jpg,.jpeg,.png,.webp">
-{f'<label>Arquivo do livro</label><input type="text" value="{esc(titulo)}.pdf — já anexado pelo conversor ✓" disabled style="opacity:.65">' if convertido else '<label for="bookfile">Arquivo do livro * (PDF, EPUB, TXT, MOBI, ZIP, CBR ou CBZ, até 1 GB)</label><input id="bookfile" name="bookfile" type="file" accept="*/*" required>'}
+{f'<label>Arquivo do livro</label><input type="text" value="{esc(titulo)}.pdf — já anexado pelo conversor ✓" disabled style="opacity:.65">' if convertido else '<label for="bookfile">Arquivo do livro * (PDF, EPUB, TXT, MOBI, ZIP, CBR ou CBZ, até 1 GB)</label><input id="bookfile" name="bookfile" type="file" accept="*/*" multiple required><small class="muted">Pode selecionar vários arquivos do mesmo livro (edições diferentes) — o primeiro vira a edição principal e os outros aparecem como edições alternativas.</small>'}
 <label class="check"><input type="checkbox" name="declaration" required>
 <span>Declaro que possuo autorização ou que esta obra está em domínio público
 ou sob licença que permite a distribuição gratuita.</span></label>
@@ -1659,7 +1663,10 @@ def parse_multipart(body, content_type):
         file_m = re.search(r'filename="([^"]*)"', head)
         if file_m is not None:
             if file_m.group(1):
-                files[name] = (file_m.group(1), data)
+                if name in files:
+                    files.setdefault('_multi_' + name, [files[name]]).append((file_m.group(1), data))
+                else:
+                    files[name] = (file_m.group(1), data)
         else:
             fields[name] = data.decode("utf-8", "ignore").strip()
     return fields, files
@@ -2157,6 +2164,22 @@ class Handler(BaseHTTPRequestHandler):
         if not cover_id:
             cover_id = store_file(conn, "capa", slugify(title) + ".svg", cover_svg(title, author))
         a = get_or_create_author(conn, author)
+        existente = conn.execute(
+            'SELECT * FROM books WHERE author_id=? AND lower(title)=lower(?)',
+            (a['id'], title)).fetchone()
+        if existente:
+            todos = [(fname, data)] + files.get('_multi_bookfile', [])[1:]
+            for extra_nome, extra_data in todos:
+                if extra_data[:4] == b'%PDF':
+                    extra_data = linearizar_pdf(extra_data)
+                if validate_upload(extra_nome, extra_data, BOOK_EXTS, MAX_BOOK):
+                    continue
+                efid = store_file(conn, 'livro', extra_nome, extra_data)
+                conn.execute("INSERT INTO book_files(book_id,file_id,format,edition) VALUES(?,?,?,?)",
+                             (existente['id'], efid, Path(extra_nome).suffix[1:].upper(),
+                              Path(extra_nome).stem.replace('_', ' ').replace('-', ' ')[:60]))
+            conn.commit()
+            return self.redirect(f"/livros/{existente['slug']}")
         slug = unique_slug(conn, "books", slugify(title))
         year = int(f["year"]) if f.get("year", "").isdigit() else None
         cur = conn.execute(
@@ -2169,8 +2192,24 @@ class Handler(BaseHTTPRequestHandler):
         cat = conn.execute("SELECT id FROM categories WHERE name=?", (f.get("category", ""),)).fetchone()
         if cat: conn.execute("INSERT OR IGNORE INTO book_categories VALUES(?,?)", (book_id, cat["id"]))
         fid = store_file(conn, "livro", fname, data)
-        conn.execute("INSERT INTO book_files VALUES(?,?,?)",
-                     (book_id, fid, Path(fname).suffix[1:].upper()))
+        conn.execute("INSERT INTO book_files(book_id,file_id,format,edition) VALUES(?,?,?,?)",
+                     (book_id, fid, Path(fname).suffix[1:].upper(),
+                      f.get('edition', '')[:40] or 'Edição principal'))
+        for extra_nome, extra_data in files.get('_multi_bookfile', [])[1:]:
+            if extra_data[:4] == b'Rar!' or Path(extra_nome).suffix.lower() in ('.cbr', '.cbz'):
+                try:
+                    extra_data, _p, _c = converter_cbr_pdf(extra_nome, extra_data)
+                    extra_nome = Path(extra_nome).stem + '.pdf'
+                except ValueError:
+                    continue
+            if extra_data[:4] == b'%PDF':
+                extra_data = linearizar_pdf(extra_data)
+            if validate_upload(extra_nome, extra_data, BOOK_EXTS, MAX_BOOK):
+                continue
+            efid = store_file(conn, 'livro', extra_nome, extra_data)
+            conn.execute("INSERT INTO book_files(book_id,file_id,format,edition) VALUES(?,?,?,?)",
+                         (book_id, efid, Path(extra_nome).suffix[1:].upper(),
+                          Path(extra_nome).stem.replace('_', ' ').replace('-', ' ')[:60]))
         conn.commit()
         if data[:4] == b"%PDF" and len(data) > 45 * 1024 * 1024:
             # versao Kindle gerada automaticamente em segundo plano
