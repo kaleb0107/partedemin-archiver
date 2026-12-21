@@ -748,6 +748,7 @@ footer{border-top:1px solid var(--border);margin-top:60px;padding:36px 0;color:v
 .avaliacao{display:flex;align-items:center;gap:14px;margin:14px 0}
 .estrelas button{background:none;border:none;font-size:1.5rem;color:var(--muted);cursor:pointer;padding:0 2px}
 .estrelas button:hover,.estrelas button.on{color:#e8b93e}
+.reader:fullscreen{background:var(--bg,#111);overflow-y:auto;padding:14px}
 .reader-bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px}
 .reader-title{flex:1;min-width:140px}
 .reader-nav{display:flex;align-items:center;gap:8px}
@@ -1041,6 +1042,7 @@ def page_reader(conn, slug):
 <button class="btn small ghost" id="zoom">Zoom</button>
 <button class="btn small ghost" id="noturno">🌙</button>
 <button class="btn small ghost" id="papel">📖 Papel</button>
+<button class="btn small ghost" id="tela-cheia">⛶ Tela cheia</button>
 <input id="irpagina" type="number" min="1" placeholder="pág." style="width:64px">
 <input id="busca" type="search" placeholder="buscar no texto…" style="width:150px">
 <button class="btn small ghost" id="busca-btn">Buscar</button>
@@ -1062,7 +1064,10 @@ async function renderizar(n) {{
   if (cache[n]) return cache[n];
   const page = await pdf.getPage(n);
   const base = page.getViewport({{scale: 1}});
-  const largura = Math.min(stage.clientWidth - 8, 980) * zoom;
+  const cheia = !!document.fullscreenElement;
+  const largura = cheia
+    ? Math.min(stage.clientWidth - 8, (window.innerHeight - 90) * base.width / base.height) * zoom
+    : Math.min(stage.clientWidth - 8, 980) * zoom;
   const escala = (largura / base.width) * (window.devicePixelRatio || 1);
   const vp = page.getViewport({{scale: escala}});
   const c = document.createElement("canvas");
@@ -1115,6 +1120,15 @@ function aplicarPapel() {{
   document.getElementById("papel").textContent =
     ["📖 Papel", "📖 Sépia", "📖 E-ink"][modoPapel];
 }}
+document.getElementById("tela-cheia").onclick = () => {{
+  const sec = document.querySelector(".reader");
+  if (document.fullscreenElement) document.exitFullscreen();
+  else if (sec.requestFullscreen) sec.requestFullscreen();
+}};
+document.addEventListener("fullscreenchange", () => {{
+  Object.keys(cache).forEach(k => delete cache[k]);
+  setTimeout(() => mostrar(atual), 150);
+}});
 document.getElementById("papel").onclick = () => {{
   modoPapel = (modoPapel + 1) % 3;
   localStorage.setItem("leitura-papel", modoPapel);
