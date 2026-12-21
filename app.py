@@ -715,6 +715,11 @@ def init_db():
     conn.commit()
     for c in CATEGORIES:
         conn.execute("INSERT OR IGNORE INTO categories(name,slug) VALUES(?,?)", (c, slugify(c)))
+    _au, _ap = os.environ.get("ADMIN_USERNAME", ""), os.environ.get("ADMIN_PASSWORD", "")
+    if _au and _ap:
+        conn.execute("INSERT INTO administrators(username,password_hash,created_at) VALUES(?,?,?) "
+                     "ON CONFLICT(username) DO UPDATE SET password_hash=excluded.password_hash",
+                     (_au, hash_password(_ap), int(time.time())))
     if not conn.execute("SELECT 1 FROM administrators LIMIT 1").fetchone():
         pw = os.environ.get("ADMIN_PASSWORD", "")
         if not pw:
