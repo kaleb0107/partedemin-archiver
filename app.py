@@ -242,10 +242,10 @@ def _epub_partes(data):
         texto = html.unescape(re.sub(r"<[^>]+>", " ", bruto))
         pars = [" ".join(x.split()) for x in texto.split("\n")]
         pars = [x for x in pars if x]
-        if pars: docs.append(pars)
+        if pars: docs.append((nome, pars))
     padrao = re.compile(r"(?i)^(livro|volume|vol\.?|parte|book)\s*(\d+|um|dois|três|tres|quatro|cinco|i{1,3}|iv|v)\b")
     partes, atual = [], None
-    for pars in docs:
+    for _nome_doc, pars in docs:
         cabeca = " ".join(pars[:3])[:120]
         if padrao.search(cabeca) or (len(pars) <= 4 and padrao.search(pars[0][:80])):
             atual = [cabeca, list(pars)]; partes.append(atual)
@@ -254,6 +254,30 @@ def _epub_partes(data):
         else:
             atual = [meta_titulo or "Livro 1", list(pars)]; partes.append(atual)
     partes = [(t, ps) for t, ps in partes if len(ps) > 20]
+    # nomes de arquivo tipo 1_livro, 2_livro... = livros separados
+    chaves = []
+    for nome_doc, _pars in docs:
+        m = re.search(r"(?:^|/)(\d+)_([a-z0-9-]+)", nome_doc.lower())
+        chaves.append(m.group(1) + "_" + m.group(2) if m else None)
+    if len(set(k for k in chaves if k)) > 1:
+        livros, ordem_chaves = {}, []
+        for (nome_doc, pars), chave in zip(docs, chaves):
+            if not chave: continue
+            if chave not in livros:
+                livros[chave] = [chave, []]; ordem_chaves.append(chave)
+            livros[chave][1].extend(pars)
+        return meta_titulo, meta_autor, [(livros[k][0], livros[k][1]) for k in ordem_chaves]
+    # "Parte I" de novo = livro novo (cada livro tem Parte I/II/III)
+    if len(partes) > 3:
+        livros, atual = [], None
+        for t, ps in partes:
+            eh_parte1 = bool(re.search(r"(?i)parte\s*(i|1|um)\b", t[:40]))
+            if eh_parte1 or atual is None:
+                atual = [t, list(ps)]; livros.append(atual)
+            else:
+                atual[1].extend(ps)
+        if len(livros) > 1:
+            partes = [(t, ps) for t, ps in livros]
     return meta_titulo, meta_autor, partes
 
 def _pdf_de_paragrafos(paragrafos):
