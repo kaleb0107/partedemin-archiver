@@ -175,6 +175,20 @@ def _serie_do_titulo(title):
     m = re.match(r"^(.*?)\s*[-–—:]?\s*(?:volume|vol\.?|tomo|parte)\s*\d+", title or "", re.I)
     return m.group(1).strip() if m and len(m.group(1).strip()) >= 3 else ""
 
+def linearizar_pdf(data):
+    """Reorganiza o PDF p/ abrir rapido no leitor (qpdf)."""
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / 'in.pdf'; dst = Path(td) / 'out.pdf'
+            src.write_bytes(data)
+            r = subprocess.run(['qpdf', '--linearize', str(src), str(dst)],
+                               capture_output=True, timeout=300)
+            if r.returncode in (0, 3) and dst.exists() and dst.stat().st_size > 1024:
+                return dst.read_bytes()
+    except Exception:
+        pass
+    return data
+
 def gerar_pdf_leve(pdf_bytes, destino):
     """Recomprime as paginas mirando menos de 45 MB (Kindle)."""
     import pymupdf as fitz
@@ -748,6 +762,16 @@ footer{border-top:1px solid var(--border);margin-top:60px;padding:36px 0;color:v
 .avaliacao{display:flex;align-items:center;gap:14px;margin:14px 0}
 .estrelas button{background:none;border:none;font-size:1.5rem;color:var(--muted);cursor:pointer;padding:0 2px}
 .estrelas button:hover,.estrelas button.on{color:#e8b93e}
+.enviando{position:fixed;inset:0;background:rgba(10,9,8,.88);z-index:99;display:none;align-items:center;justify-content:center;flex-direction:column;gap:22px;text-align:center}
+.enviando.on{display:flex}
+.livro-anim{width:120px;height:84px;perspective:600px;position:relative}
+.livro-anim .capa{position:absolute;inset:0;background:#f4ecd8;border-radius:4px 10px 10px 4px;box-shadow:0 10px 30px rgba(0,0,0,.5)}
+.livro-anim .folha{position:absolute;top:3px;bottom:3px;left:50%;width:48%;background:#fffdf4;border-radius:0 8px 8px 0;transform-origin:left center;animation:virar 1.1s ease-in-out infinite}
+.livro-anim .folha:nth-child(3){animation-delay:.18s;background:#f8f1de}
+.livro-anim .folha:nth-child(4){animation-delay:.36s;background:#efe4c8}
+@keyframes virar{0%{transform:rotateY(0)}55%,100%{transform:rotateY(-178deg)}}
+.enviando p{color:#f2f0f7;font-size:1.05rem;margin:0}
+.enviando small{color:#9a958a}
 .reader:fullscreen{background:#000;overflow:hidden;padding:0;display:flex;flex-direction:column}
 .reader:fullscreen .reader-bar{position:fixed;top:0;right:0;z-index:5;padding:10px;gap:8px}
 .reader:fullscreen .reader-bar>*{display:none}
@@ -818,7 +842,9 @@ def layout(title, body, description="Biblioteca digital comunitária, open sourc
 Encontrou algo sem autorização? Use o botão “Denunciar” na página da obra.</p>
 <p><a href="/contribuir">Enviar uma obra</a> · <a href="/livros">Livros</a> ·
 <a href="/podcasts">Podcasts</a> · <a href="/autores">Autores</a> · <a href="/apoiar">Contribuir para manter o site de pé</a></p>
-</div></footer><script src="/static/app.js"></script></body></html>"""
+</div></footer><div class="enviando" id="enviando"><div class="livro-anim"><div class="capa"></div><div class="folha"></div><div class="folha"></div><div class="folha"></div></div><p id="enviando-texto">Enviando sua obra…</p><small>arquivo grande demora um pouquinho, não fecha a página 📚</small></div>
+<script>document.querySelectorAll('form[enctype="multipart/form-data"]').forEach(function(f){{f.addEventListener('submit',function(){{var inp=f.querySelector('input[type=file]');var t=document.getElementById('enviando-texto');if(inp&&inp.files&&inp.files[0]){{var mb=(inp.files[0].size/1048576).toFixed(1);t.textContent='Enviando '+inp.files[0].name+' ('+mb+' MB)…';}}document.getElementById('enviando').classList.add('on');}});}});</script>
+<script src="/static/app.js"></script></body></html>"""
 
 BOOK_SELECT = """SELECT b.*, a.name AS author_name, a.slug AS author_slug,
  (SELECT GROUP_CONCAT(c.name, ', ') FROM book_categories bc JOIN categories c ON c.id=bc.category_id
@@ -1108,7 +1134,7 @@ async function mostrar(n) {{
   // limpa cache longe da pagina atual
   Object.keys(cache).forEach(k => {{ if (Math.abs(k - atual) > 4) delete cache[k]; }});
 }}
-pdfjsLib.getDocument({{url: "/ler-arquivo/{f['id']}", rangeChunkSize: 524288}}).promise
+pdfjsLib.getDocument({{url: "/ler-arquivo/{f['id']}", rangeChunkSize: 131072}}).promise
   .then(d => {{ pdf = d; mostrar(atual); }})
   .catch(() => {{ document.getElementById("loading").textContent =
     "Não consegui abrir o leitor. Tente baixar o PDF na página do livro."; }});
@@ -2105,6 +2131,8 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as e:
                 return self.send_html(page_contribute(conn, str(e), True), 400)
             fname = Path(fname).stem + ".pdf"
+        if data[:4] == b"%PDF":
+            data = linearizar_pdf(data)
         err = validate_upload(fname, data, BOOK_EXTS, MAX_BOOK)
         if err: return self.send_html(page_contribute(conn, err, True), 400)
         cover_id = None
