@@ -570,7 +570,7 @@ def buscar_metadados(q):
         k=(" ".join(_norm(c["title"]))," ".join(_norm(c["author"])))
         if k in seen: continue
         seen.add(k)
-        c["_score"]=_sim(q,c["title"])*2+(0.5 if c["cover"] else 0)+(0.3 if c["author"] else 0)
+        c["_score"]=_sim(q,c["title"])*2+(0.5 if c["cover"] else 0)+(0.6 if c["author"] else 0)+(0.3 if c["year"] else 0)
         out.append(c)
     # fusao inteligente: completa capa/sinopse/ano faltantes com outra fonte
     for c in out:
@@ -1333,7 +1333,7 @@ def prateleiras_html(conn):
     return blocos
 
 def page_home(conn):
-    recent = conn.execute(BOOK_SELECT + " ORDER BY (CASE WHEN lower(b.title) LIKE '%after man%' OR lower(b.title) LIKE '%senhor dos an%' OR lower(b.title) LIKE '%quarteto%' OR lower(b.title) LIKE '%lobo solit%' OR lower(b.title) LIKE '%cret%' THEN 100 ELSE 0 END) + b.downloads*3 + b.reads*2 DESC LIMIT 10").fetchall()
+    recent = conn.execute(BOOK_SELECT + " ORDER BY b.created_at DESC, b.id DESC LIMIT 10").fetchall()
     popular = conn.execute(BOOK_SELECT + " ORDER BY b.downloads DESC, b.created_at DESC LIMIT 10").fetchall()
     cats = conn.execute("""SELECT c.*, COUNT(bc.book_id) n FROM categories c
         LEFT JOIN book_categories bc ON bc.category_id=c.id
