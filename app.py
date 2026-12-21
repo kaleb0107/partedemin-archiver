@@ -1129,9 +1129,9 @@ function aplicarPapel() {{
 document.getElementById("tela-cheia").onclick = () => {{
   const sec = document.querySelector(".reader");
   if (document.fullscreenElement) document.exitFullscreen();
+  else if (sec.requestFullscreen) sec.requestFullscreen();
   document.getElementById("tela-cheia").textContent =
     document.fullscreenElement ? "⛶ Tela cheia" : "✕ Sair";
-  else if (sec.requestFullscreen) sec.requestFullscreen();
 }};
 document.addEventListener("fullscreenchange", () => {{
   Object.keys(cache).forEach(k => delete cache[k]);
