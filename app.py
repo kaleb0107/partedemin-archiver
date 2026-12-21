@@ -1105,7 +1105,7 @@ def stats_html(conn):
 
 # ---------------------------------------------------------------- páginas
 def page_home(conn):
-    recent = conn.execute(BOOK_SELECT + " ORDER BY b.created_at DESC LIMIT 10").fetchall()
+    recent = conn.execute(BOOK_SELECT + " ORDER BY (CASE WHEN lower(b.title) LIKE '%after man%' OR lower(b.title) LIKE '%senhor dos an%' OR lower(b.title) LIKE '%quarteto%' OR lower(b.title) LIKE '%lobo solit%' OR lower(b.title) LIKE '%cret%' THEN 100 ELSE 0 END) + b.downloads*3 + b.reads*2 DESC LIMIT 10").fetchall()
     popular = conn.execute(BOOK_SELECT + " ORDER BY b.downloads DESC, b.created_at DESC LIMIT 10").fetchall()
     cats = conn.execute("""SELECT c.*, COUNT(bc.book_id) n FROM categories c
         LEFT JOIN book_categories bc ON bc.category_id=c.id
@@ -1187,8 +1187,17 @@ def page_books(conn, q):
     if q.get("formato"):
         where.append("EXISTS(SELECT 1 FROM book_files bf WHERE bf.book_id=b.id AND bf.format=?)")
         params.append(q["formato"][0].upper())
+    destaque = ("(CASE WHEN lower(b.title) LIKE '%after man%' OR lower(b.title) LIKE '%senhor dos an%' "
+                "OR lower(b.title) LIKE '%quarteto%' OR lower(b.title) LIKE '%lobo solit%' "
+                "OR lower(b.title) LIKE '%cret%' OR lower(b.title) LIKE '%dracula%' "
+                "OR lower(b.title) LIKE '%frankenstein%' OR lower(b.title) LIKE '%dom casmurro%' "
+                "THEN 100 ELSE 0 END) + b.downloads*3 + b.reads*2 + "
+                "(CASE WHEN EXISTS(SELECT 1 FROM book_categories bc JOIN categories c "
+                "ON c.id=bc.category_id WHERE bc.book_id=b.id AND c.name IN ('HQ','Mangá')) "
+                "THEN 40 ELSE 0 END) DESC, b.created_at DESC")
     order = {"recentes": "b.created_at DESC", "populares": "b.downloads DESC",
-             "titulo": "b.title ASC"}.get(q.get("ordem", ["recentes"])[0], "b.created_at DESC")
+             "titulo": "b.title ASC", "destaques": destaque}.get(
+             q.get("ordem", ["destaques"])[0], destaque)
     sql = BOOK_SELECT + (" WHERE " + " AND ".join(where) if where else "") + f" ORDER BY {order}"
     books = conn.execute(sql, params).fetchall()
     cats = [r["name"] for r in conn.execute("SELECT name FROM categories ORDER BY name")]
