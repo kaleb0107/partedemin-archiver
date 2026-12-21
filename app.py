@@ -210,6 +210,70 @@ def epub_para_pdf(data):
         y += 8
     return doc.tobytes()
 
+def _epub_partes(data):
+    """Detecta varios livros dentro de um EPUB. Retorna [(titulo_parte, [paragrafos])]."""
+    import xml.etree.ElementTree as ET
+    z = zipfile.ZipFile(io.BytesIO(data))
+    nomes = z.namelist()
+    opf = next((n for n in nomes if n.lower().endswith(".opf")), None)
+    ordem, meta_titulo, meta_autor = [], "", ""
+    if opf:
+        try:
+            root = ET.fromstring(z.read(opf))
+            ns = {"o": "http://www.idpf.org/2007/opf", "dc": "http://purl.org/dc/elements/1.1/"}
+            base = opf.rsplit("/", 1)[0] + "/" if "/" in opf else ""
+            itens = {i.get("id"): i.get("href") for i in root.findall(".//o:item", ns)}
+            for ref in root.findall(".//o:itemref", ns):
+                href = itens.get(ref.get("idref"))
+                if href: ordem.append(base + href.split("#")[0])
+            t = root.find(".//dc:title", ns); a = root.find(".//dc:creator", ns)
+            meta_titulo = (t.text or "").strip() if t is not None else ""
+            meta_autor = (a.text or "").strip() if a is not None else ""
+        except Exception:
+            ordem = []
+    if not ordem:
+        ordem = sorted(n for n in nomes if n.lower().endswith((".xhtml", ".html", ".htm")))
+    docs = []
+    for nome in ordem[:600]:
+        try: bruto = z.read(nome).decode("utf-8", "ignore")
+        except Exception: continue
+        bruto = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", bruto)
+        bruto = re.sub(r"(?i)</(p|h[1-6]|div|li)>", "\n\n", bruto)
+        texto = html.unescape(re.sub(r"<[^>]+>", " ", bruto))
+        pars = [" ".join(x.split()) for x in texto.split("\n")]
+        pars = [x for x in pars if x]
+        if pars: docs.append(pars)
+    padrao = re.compile(r"(?i)^(livro|volume|vol\.?|parte|book)\s*(\d+|um|dois|três|tres|quatro|cinco|i{1,3}|iv|v)\b")
+    partes, atual = [], None
+    for pars in docs:
+        cabeca = " ".join(pars[:3])[:120]
+        if padrao.search(cabeca) or (len(pars) <= 4 and padrao.search(pars[0][:80])):
+            atual = [cabeca, list(pars)]; partes.append(atual)
+        elif atual is not None:
+            atual[1].extend(pars)
+        else:
+            atual = [meta_titulo or "Livro 1", list(pars)]; partes.append(atual)
+    partes = [(t, ps) for t, ps in partes if len(ps) > 20]
+    return meta_titulo, meta_autor, partes
+
+def _pdf_de_paragrafos(paragrafos):
+    import fitz
+    doc = fitz.open(); pagina = doc.new_page(width=420, height=595); y = 48
+    for par in paragrafos[:8000]:
+        linhas, atual = [], ""
+        for palavra in par.split():
+            if len(atual) + len(palavra) > 62:
+                linhas.append(atual); atual = palavra
+            else:
+                atual = (atual + " " + palavra).strip()
+        if atual: linhas.append(atual)
+        for linha in linhas:
+            if y > 545:
+                pagina = doc.new_page(width=420, height=595); y = 48
+            pagina.insert_text((42, y), linha, fontsize=11, fontname="tiro"); y += 16
+        y += 8
+    return doc.tobytes()
+
 def converter_cbr_pdf(fname, data, out_path=None):
     """Converte CBR/CBZ em PDF. Com out_path, grava direto no arquivo
     (retorna (None, paginas, capa)); sem, retorna (bytes, paginas, capa)."""
@@ -1714,8 +1778,20 @@ SCRIPT_BUSCA = """
 </script>"""
 
 
-def page_converter(msg="", error=False, resultado=None):
+def page_converter(msg="", error=False, resultado=None, separados=None):
     bloco = ""
+    if separados:
+        base, autor_sep, itens = separados
+        linhas = "".join(
+            f'<p>📚 <strong>{esc(t)}</strong> ({human_size(sz)}) '
+            f'<a href="/converter/baixar/{tk}">baixar PDF</a></p>' for tk, t, sz in itens)
+        tokens = ",".join(tk for tk, _t, _sz in itens)
+        bloco = f"""<div class="notice ok">Achei <strong>{len(itens)} livros</strong> dentro desse EPUB
+        ({esc(base)}{" · " + esc(autor_sep) if autor_sep else ""}). Separei todos:</div>
+        {linhas}
+        <form method="post" action="/converter/publicar-separados">
+        <input type="hidden" name="tokens" value="{tokens}">
+        <button class="btn" type="submit">Enviar todos para a biblioteca como série →</button></form>"""
     if resultado:
         token, nome, paginas, tamanho = resultado
         bloco = f"""<div class="notice ok">Convertido! <strong>{esc(nome)}</strong> —
@@ -2476,6 +2552,50 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_html(page_converter(
                         "Muitas conversões seguidas. Tente de novo em uma hora.", True), 429)
                 return self.handle_convert(conn, fields, files)
+            if path == "/converter/publicar-separados":
+                publicados = []
+                for tk in fields.get("tokens", "").split(",")[:20]:
+                    tk = tk.strip()
+                    if not re.fullmatch(r"[\w-]{6,40}", tk): continue
+                    fp = CONV_DIR / (tk + ".pdf"); jp = CONV_DIR / (tk + ".json")
+                    if not fp.exists() or not jp.exists(): continue
+                    meta = json.loads(jp.read_text())
+                    titulo_i = meta.get("titulo", "Livro")[:200]
+                    autor_i = meta.get("autor") or "Autor desconhecido"
+                    dados = fp.read_bytes()
+                    capa_id = None; sinopse_i = ""; ano_i = None
+                    try:
+                        cands = buscar_metadados(titulo_i)
+                        if cands:
+                            c0 = cands[0]
+                            sinopse_i = (c0.get("sinopse") or "")[:2000]
+                            ano_i = c0.get("ano") if isinstance(c0.get("ano"), int) else None
+                            if c0.get("capa"):
+                                baixada = baixar_capa_url(c0["capa"][:500])
+                                if baixada: capa_id = store_file(conn, "capa", baixada[0], baixada[1])
+                    except Exception:
+                        pass
+                    if not capa_id:
+                        capa_id = store_file(conn, "capa", slugify(titulo_i) + ".svg",
+                                             cover_svg(titulo_i, autor_i))
+                    a = get_or_create_author(conn, autor_i[:120])
+                    if conn.execute("SELECT 1 FROM books WHERE author_id=? AND lower(title)=lower(?)",
+                                    (a["id"], titulo_i)).fetchone():
+                        continue
+                    slug_i = unique_slug(conn, "books", slugify(titulo_i))
+                    cur = conn.execute(
+                        "INSERT INTO books(title,slug,author_id,synopsis,language,year,publisher,edition,isbn,cover_file_id,created_at,serie)"
+                        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (titulo_i, slug_i, a["id"], sinopse_i, "Português", ano_i, "", "", "",
+                         capa_id, int(time.time()), meta.get("serie", "")[:120]))
+                    fid = store_file(conn, "livro", titulo_i + ".pdf", dados)
+                    conn.execute("INSERT INTO book_files(book_id,file_id,format,edition) VALUES(?,?,?,?)",
+                                 (cur.lastrowid, fid, "PDF", "Edição principal"))
+                    publicados.append(slug_i)
+                conn.commit()
+                if publicados:
+                    return self.redirect(f"/livros/{publicados[0]}")
+                return self.send_html(page_converter("Nada para publicar (talvez já estejam no acervo).", True), 400)
             if path == "/contribuir":
                 if rate_limited(ip, "upload", 10):
                     return self.send_html(page_contribute(conn, "Muitos envios seguidos. Tente de novo em uma hora.", True), 429)
@@ -2558,6 +2678,20 @@ class Handler(BaseHTTPRequestHandler):
         destino = CONV_DIR / (token + ".pdf")
         try:
             if Path(fname).suffix.lower() == ".epub":
+                _mt, _ma, _partes = _epub_partes(data)
+                if len(_partes) > 1:
+                    base = re.sub(r"(?i)\b(coleção|colecao|box|completo|todos os livros)\b", "", _mt or titulo).strip(" -–") or titulo
+                    itens = []
+                    for i, (_t, _ps) in enumerate(_partes, 1):
+                        _pdf = _pdf_de_paragrafos(_ps)
+                        _tk = secrets.token_urlsafe(10)
+                        (CONV_DIR / (_tk + ".pdf")).write_bytes(_pdf)
+                        (CONV_DIR / (_tk + ".json")).write_text(json.dumps(
+                            {"nome": f"{base} {i}.pdf", "titulo": f"{base} {i}",
+                             "paginas": 0, "autor": _ma, "serie": base, "volume": i},
+                            ensure_ascii=False))
+                        itens.append((_tk, f"{base} {i}", len(_pdf)))
+                    return self.send_html(page_converter(separados=(base, _ma, itens)))
                 pdf_bytes = epub_para_pdf(data)
                 destino.write_bytes(pdf_bytes)
                 import fitz as _fitz
