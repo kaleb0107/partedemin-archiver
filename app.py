@@ -1764,6 +1764,7 @@ def page_admin_edit_book(conn, book_id, csrf):
 <label>Sinopse</label><textarea name="synopsis" rows="5">{esc(b['synopsis'])}</textarea>
 <div class="row"><div><label>Idioma</label><input name="language" value="{esc(b['language'])}"></div>
 <div><label>Ano</label><input name="year" type="number" value="{b['year'] or ''}"></div></div>
+<label>Série/coleção</label><input name="serie" value="{esc(b['serie'] or '')}">
 <div class="row"><div><label>Editora</label><input name="publisher" value="{esc(b['publisher'])}"></div>
 <div><label>ISBN</label><input name="isbn" value="{esc(b['isbn'])}"></div></div>
 <label>Substituir capa (opcional)</label><input name="cover" type="file" accept=".jpg,.jpeg,.png,.webp">
@@ -2503,10 +2504,10 @@ class Handler(BaseHTTPRequestHandler):
                 cover_id = store_file(conn, "capa", cf, cdata)
         year = int(f["year"]) if f.get("year", "").isdigit() else None
         conn.execute("""UPDATE books SET title=?, author_id=?, synopsis=?, language=?,
-            year=?, publisher=?, isbn=?, cover_file_id=? WHERE id=?""",
+            year=?, publisher=?, isbn=?, cover_file_id=?, serie=? WHERE id=?""",
             (f.get("title", b["title"])[:200], a["id"], f.get("synopsis", "")[:4000],
              f.get("language", "Português")[:40], year, f.get("publisher", "")[:120],
-             f.get("isbn", "")[:30], cover_id, book_id))
+             f.get("isbn", "")[:30], cover_id, f.get("serie", "")[:120], book_id))
         if cover_id != old_cover: delete_file_row(conn, old_cover)
         conn.execute("DELETE FROM book_categories WHERE book_id=?", (book_id,))
         cat = conn.execute("SELECT id FROM categories WHERE name=?", (f.get("category", ""),)).fetchone()
