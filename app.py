@@ -175,6 +175,65 @@ def _serie_do_titulo(title):
     m = re.match(r"^(.*?)\s*[-–—:]?\s*(?:volume|vol\.?|tomo|parte)\s*\d+", title or "", re.I)
     return m.group(1).strip() if m and len(m.group(1).strip()) >= 3 else ""
 
+
+def _titulo_limpo(titulo):
+    t = re.sub(r"\s*\[[^\]]*\]\s*", " ", titulo or "")
+    t = re.sub(r"\s+", " ", t).strip(" -–—")
+    t = re.sub(r"\bVolumeume\b", "Volume", t, flags=re.I)
+    return t or titulo
+
+def _serie_inteligente(titulo):
+    t = _titulo_limpo(titulo)
+    m = re.match(r"^(.*?)\s*#\s*\d+", t)
+    if m and len(m.group(1).strip()) >= 3:
+        return m.group(1).strip()
+    return _serie_do_titulo(t)
+
+def organizar_livro(conn, book_id):
+    """Arruma titulo, serie, ano e genero obvios de uma obra."""
+    try:
+        b = conn.execute("SELECT * FROM books WHERE id=?", (book_id,)).fetchone()
+        if not b: return
+        titulo = _titulo_limpo(b["title"])
+        serie = b["serie"] or _serie_inteligente(b["title"])
+        ano = b["year"]
+        if not ano:
+            m = re.search(r"\[(\d{4})\]", b["title"] or "")
+            if m: ano = int(m.group(1))
+        if titulo != b["title"] or serie != (b["serie"] or "") or ano != b["year"]:
+            conn.execute("UPDATE books SET title=?, serie=?, year=? WHERE id=?",
+                         (titulo, serie, ano, book_id))
+        # genero: HQ/manga detectavel pelo titulo/serie, e Biografias e o erro classico
+        cats = [r[0] for r in conn.execute(
+            "SELECT c.name FROM book_categories bc JOIN categories c ON c.id=bc.category_id "
+            "WHERE bc.book_id=?", (book_id,))]
+        alvo = None
+        texto = (titulo + " " + serie).lower()
+        if re.search(r"#\s*\d+", titulo) or "quarteto" in texto:
+            alvo = "HQ"
+        elif "manga" in texto or "mangá" in texto or "lobo solitario" in texto or "lobo solitário" in texto:
+            alvo = "Mangá"
+        if alvo and (not cats or cats == ["Biografias"] or alvo not in cats and cats == ["Quadrinhos"]):
+            conn.execute("DELETE FROM book_categories WHERE book_id=?", (book_id,))
+            cat = conn.execute("SELECT id FROM categories WHERE name=?", (alvo,)).fetchone()
+            if cat:
+                conn.execute("INSERT OR IGNORE INTO book_categories VALUES(?,?)",
+                             (book_id, cat[0]))
+        conn.commit()
+    except Exception:
+        pass
+
+def _organizador_periodico():
+    while True:
+        try:
+            conn = db()
+            for r in conn.execute("SELECT id FROM books").fetchall():
+                organizar_livro(conn, r[0])
+            conn.close()
+        except Exception:
+            pass
+        time.sleep(3600)
+
 def linearizar_pdf(data):
     """Reorganiza o PDF p/ abrir rapido no leitor (qpdf)."""
     if len(data) > 80 * 1024 * 1024:
@@ -2388,6 +2447,7 @@ class Handler(BaseHTTPRequestHandler):
                          (book_id, efid, Path(extra_nome).suffix[1:].upper(),
                           Path(extra_nome).stem.replace('_', ' ').replace('-', ' ')[:60]))
         conn.commit()
+        organizar_livro(conn, book_id)
         if data[:4] == b"%PDF" and len(data) > 45 * 1024 * 1024:
             # versao Kindle gerada automaticamente em segundo plano
             def _gerar_kindle(dados=data, destino_slug=slug):
@@ -2553,6 +2613,7 @@ def main():
     init_db()
     threading.Thread(target=_backup_diario, daemon=True).start()
     threading.Thread(target=_faxina_periodica, daemon=True).start()
+    threading.Thread(target=_organizador_periodico, daemon=True).start()
     print(f"Partedemin Archiver em http://localhost:{PORT}")
     print("Conhecimento não deve encontrar barreiras.")
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
