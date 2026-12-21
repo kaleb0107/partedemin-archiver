@@ -2589,13 +2589,13 @@ class Handler(BaseHTTPRequestHandler):
                     dados = fp.read_bytes()
                     capa_id = None; sinopse_i = ""; ano_i = None
                     try:
-                        cands = buscar_metadados(titulo_i)
+                        cands = buscar_metadados(titulo_i + " " + autor_i)
                         if cands:
-                            c0 = cands[0]
-                            sinopse_i = (c0.get("sinopse") or "")[:2000]
-                            ano_i = c0.get("ano") if isinstance(c0.get("ano"), int) else None
-                            if c0.get("capa"):
-                                baixada = baixar_capa_url(c0["capa"][:500])
+                            c0 = next((c for c in cands if c.get("cover")), cands[0])
+                            sinopse_i = (c0.get("synopsis") or "")[:2000]
+                            ano_i = c0.get("year") if isinstance(c0.get("year"), int) else None
+                            if c0.get("cover"):
+                                baixada = baixar_capa_url(c0["cover"][:500])
                                 if baixada: capa_id = store_file(conn, "capa", baixada[0], baixada[1])
                     except Exception:
                         pass
