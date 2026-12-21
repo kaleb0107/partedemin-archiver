@@ -972,7 +972,7 @@ Encontrou algo sem autorização? Use o botão “Denunciar” na página da obr
 <p><a href="/contribuir">Enviar uma obra</a> · <a href="/livros">Livros</a> ·
 <a href="/podcasts">Podcasts</a> · <a href="/autores">Autores</a> · <a href="/apoiar">Contribuir para manter o site de pé</a></p>
 </div></footer><div class="enviando" id="enviando"><div class="livro-anim"><div class="capa"></div><div class="folha"></div><div class="folha"></div><div class="folha"></div></div><p id="enviando-texto">Enviando sua obra…</p><small>arquivo grande demora um pouquinho, não fecha a página 📚</small></div>
-<script>document.querySelectorAll('form[enctype="multipart/form-data"]').forEach(function(f){{f.addEventListener('submit',function(){{var inp=f.querySelector('input[type=file]');var t=document.getElementById('enviando-texto');if(inp&&inp.files&&inp.files[0]){{var mb=(inp.files[0].size/1048576).toFixed(1);t.textContent='Enviando '+inp.files[0].name+' ('+mb+' MB)…';}}document.getElementById('enviando').classList.add('on');}});}});</script>
+<script>document.querySelectorAll('form[enctype="multipart/form-data"]').forEach(function(f){{f.addEventListener('submit',function(){{if(f.id==='form-converter')return;var inp=f.querySelector('input[type=file]');var t=document.getElementById('enviando-texto');if(inp&&inp.files&&inp.files[0]){{var mb=(inp.files[0].size/1048576).toFixed(1);t.textContent='Enviando '+inp.files[0].name+' ('+mb+' MB)…';}}document.getElementById('enviando').classList.add('on');}});}});</script>
 
 <script>
 (function(){{
