@@ -2144,6 +2144,17 @@ class Handler(BaseHTTPRequestHandler):
         conn.execute("INSERT INTO book_files VALUES(?,?,?)",
                      (book_id, fid, Path(fname).suffix[1:].upper()))
         conn.commit()
+        if data[:4] == b"%PDF" and len(data) > 45 * 1024 * 1024:
+            # versao Kindle gerada automaticamente em segundo plano
+            def _gerar_kindle(dados=data, destino_slug=slug):
+                try:
+                    cache = DATA / "kindle"; cache.mkdir(parents=True, exist_ok=True)
+                    destino = cache / (destino_slug + ".pdf")
+                    if not destino.exists():
+                        gerar_pdf_leve(dados, destino)
+                except Exception:
+                    pass
+            threading.Thread(target=_gerar_kindle, daemon=True).start()
         return self.redirect(f"/livros/{slug}")
 
     def handle_podcast_upload(self, conn, f, files):
