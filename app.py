@@ -224,7 +224,7 @@ def capa_primeira_pagina_pdf(data):
 def _limpar_conversoes():
     try:
         CONV_DIR.mkdir(parents=True, exist_ok=True)
-        limite = time.time() - 24*3600
+        limite = time.time() - 3600
         for fp in CONV_DIR.iterdir():
             if fp.stat().st_mtime < limite: fp.unlink(missing_ok=True)
     except Exception:
@@ -2228,6 +2228,22 @@ class Handler(BaseHTTPRequestHandler):
                 if not sess: return self.redirect("/admin/login")
                 if fields.get("csrf") != csrf_token(sess):
                     return self.send_html(layout("Erro", '<p class="empty">Token de segurança inválido.</p>'), 403)
+                if path == "/admin/limpar-disco":
+                    import shutil as _sh
+                    liberado = 0
+                    for pasta in (CONV_DIR, DATA / "kindle"):
+                        if pasta.exists():
+                            for fp in pasta.iterdir():
+                                try:
+                                    liberado += fp.stat().st_size; fp.unlink()
+                                except Exception:
+                                    pass
+                    uso = _sh.disk_usage(str(DATA))
+                    return self.send_bytes(json.dumps(
+                        {"liberado_mb": round(liberado/1048576,1),
+                         "livre_mb": round(uso.free/1048576,1),
+                         "total_mb": round(uso.total/1048576,1)}).encode(),
+                        "application/json")
                 if path == "/admin/migrar-bucket":
                     return self.admin_migrate_bucket(conn)
                 m = re.match(r"^/admin/livro/(\d+)/excluir$", path)
