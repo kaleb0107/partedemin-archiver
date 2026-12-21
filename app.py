@@ -529,6 +529,32 @@ def _google_books(q):
             "synopsis":(v.get("description") or "")[:2000],"fonte":"Google Books"})
     return out
 
+def _wikipedia(q):
+    """Busca na Wikipedia PT/EN: sinopse e capa da pagina do livro."""
+    out=[]
+    for lang in ("pt","en"):
+        try:
+            busca=_http_json(f"https://{lang}.wikipedia.org/w/api.php?action=query&list=search"
+                             "&srsearch="+urllib.parse.quote(q+" livro")+"&srlimit=3&format=json",timeout=8)
+            for hit in busca.get("query",{}).get("search",[])[:2]:
+                titulo=hit.get("title","")
+                if _sim(q,titulo)<0.35: continue
+                resumo=_http_json(f"https://{lang}.wikipedia.org/api/rest_v1/page/summary/"
+                                  +urllib.parse.quote(titulo.replace(" ","_")),timeout=8)
+                texto=(resumo.get("extract") or "").strip()
+                if not texto: continue
+                capa=((resumo.get("originalimage") or {}).get("source")
+                      or (resumo.get("thumbnail") or {}).get("source") or "")
+                ano=""
+                m=re.search(r"\b(1[5-9]\d\d|20[0-2]\d)\b",texto)
+                if m: ano=int(m.group(1))
+                out.append({"title":titulo,"author":"","year":ano,"cover":capa,"isbn":"",
+                            "publisher":"","language":"Português" if lang=="pt" else "Inglês",
+                            "subjects":[],"synopsis":texto[:2000],"fonte":"Wikipedia","key":""})
+        except Exception:
+            pass
+    return out
+
 def buscar_metadados(q):
     q=q.strip()[:120]
     if len(q)<3: return []
@@ -536,6 +562,7 @@ def buscar_metadados(q):
     for query in _queries(q):
         candidatos+=_ol(query)
     candidatos+=_mangadex(_queries(q)[-1])
+    candidatos+=_wikipedia(_queries(q)[-1])
     if len(candidatos)<3: candidatos+=_google_books(q)
     # dedupe + ranking por semelhanca com a busca e presenca de capa
     seen=set(); out=[]
@@ -545,6 +572,15 @@ def buscar_metadados(q):
         seen.add(k)
         c["_score"]=_sim(q,c["title"])*2+(0.5 if c["cover"] else 0)+(0.3 if c["author"] else 0)
         out.append(c)
+    # fusao inteligente: completa capa/sinopse/ano faltantes com outra fonte
+    for c in out:
+        for o in out:
+            if o is c: continue
+            if _sim(c["title"],o["title"])<0.5: continue
+            if not c["cover"] and o["cover"]: c["cover"]=o["cover"]
+            if not c["synopsis"] and o["synopsis"]: c["synopsis"]=o["synopsis"]
+            if not c["year"] and o["year"]: c["year"]=o["year"]
+            if not c["author"] and o["author"]: c["author"]=o["author"]
     out.sort(key=lambda c:-c["_score"])
     out=[c for c in out if c["_score"]>=0.4][:6]
     for item in out[:3]:
@@ -563,7 +599,7 @@ def baixar_capa_url(url):
     """Baixa capa só de hosts conhecidos, validando imagem. Retorna (nome,bytes) ou None."""
     try:
         host=urllib.parse.urlparse(url).hostname or ""
-        if host not in ("covers.openlibrary.org","uploads.mangadex.org","books.google.com","books.googleusercontent.com"): return None
+        if host not in ("covers.openlibrary.org","uploads.mangadex.org","books.google.com","books.googleusercontent.com","upload.wikimedia.org"): return None
         req=urllib.request.Request(url, headers={"User-Agent":"PartedeminArchiver/1.0"})
         with urllib.request.urlopen(req, timeout=20) as r:
             data=r.read(MAX_IMAGE+1)
