@@ -847,6 +847,62 @@ Encontrou algo sem autorização? Use o botão “Denunciar” na página da obr
 <a href="/podcasts">Podcasts</a> · <a href="/autores">Autores</a> · <a href="/apoiar">Contribuir para manter o site de pé</a></p>
 </div></footer><div class="enviando" id="enviando"><div class="livro-anim"><div class="capa"></div><div class="folha"></div><div class="folha"></div><div class="folha"></div></div><p id="enviando-texto">Enviando sua obra…</p><small>arquivo grande demora um pouquinho, não fecha a página 📚</small></div>
 <script>document.querySelectorAll('form[enctype="multipart/form-data"]').forEach(function(f){{f.addEventListener('submit',function(){{var inp=f.querySelector('input[type=file]');var t=document.getElementById('enviando-texto');if(inp&&inp.files&&inp.files[0]){{var mb=(inp.files[0].size/1048576).toFixed(1);t.textContent='Enviando '+inp.files[0].name+' ('+mb+' MB)…';}}document.getElementById('enviando').classList.add('on');}});}});</script>
+
+<script>
+(function(){{
+if(!('serviceWorker' in navigator) || !('indexedDB' in window)) return;
+navigator.serviceWorker.register('/sw.js').catch(function(){{}});
+function toast(msg,link){{
+  var t=document.createElement('div');
+  t.style.cssText='position:fixed;left:16px;right:16px;bottom:16px;z-index:100;'
+   +'background:#22201d;color:#f2f0f7;border:1px solid #b49aff;border-radius:10px;'
+   +'padding:14px 16px;font-size:.95rem;box-shadow:0 8px 30px rgba(0,0,0,.5)';
+  t.textContent=msg;
+  if(link){{var a=document.createElement('a');a.href=link;a.textContent=' Ver a obra →';
+    a.style.color='#b49aff';t.appendChild(a);}}
+  document.body.appendChild(t);
+  setTimeout(function(){{t.remove();}},12000);
+}}
+navigator.serviceWorker.addEventListener('message',function(e){{
+  if(e.data&&e.data.tipo==='envio-concluido')
+    toast('✅ "'+e.data.titulo+'" foi enviada e já está na biblioteca!',e.data.url);
+}});
+function abrirDB(){{return new Promise(function(res,rej){{
+  var r=indexedDB.open('partedemin-envios',1);
+  r.onupgradeneeded=function(){{r.result.createObjectStore('fila',{{keyPath:'id'}});}};
+  r.onsuccess=function(){{res(r.result);}}; r.onerror=function(){{rej(r.error);}};}});}}
+document.querySelectorAll('form[enctype="multipart/form-data"]').forEach(function(f){{
+  f.addEventListener('submit',function(ev){{
+    var arquivos=[];var temArquivo=false;
+    f.querySelectorAll('input[type=file]').forEach(function(inp){{
+      if(inp.files) for(var i=0;i<inp.files.length;i++){{
+        temArquivo=true;
+        arquivos.push([inp.name,inp.files[i].name,inp.files[i].type,inp.files[i]]);}}}});
+    if(!temArquivo) return;
+    ev.preventDefault();
+    var fd=new FormData(f);var campos=[];
+    fd.forEach(function(v,k){{if(typeof v==='string')campos.push([k,v]);}});
+    var titulo=(fd.get('title')||'Sua obra').toString();
+    abrirDB().then(function(db){{
+      var item={{id:Date.now()+'-'+Math.random().toString(36).slice(2),
+        url:f.action,fields:campos,files:arquivos,titulo:titulo}};
+      var t=db.transaction('fila','readwrite');
+      t.objectStore('fila').put(item);
+      t.oncomplete=function(){{
+        document.getElementById('enviando').classList.remove('on');
+        toast('📚 "'+titulo+'" está sendo enviada em segundo plano. '
+          +'Pode continuar navegando ou fechar a aba — avisamos aqui quando entrar.');
+        navigator.serviceWorker.ready.then(function(reg){{
+          if(reg.sync) reg.sync.register('enviar-obras').catch(function(){{}});
+          if(reg.active) reg.active.postMessage({{tipo:'processar-agora'}});
+        }});
+        f.reset();
+      }};
+    }}).catch(function(){{f.submit();}});
+  }});
+}});
+}})();
+</script>
 <script src="/static/app.js"></script></body></html>"""
 
 BOOK_SELECT = """SELECT b.*, a.name AS author_name, a.slug AS author_slug,
@@ -1741,6 +1797,13 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_html(fp.read_bytes(), headers={
                         "Content-Type": "application/javascript",
                         "Cache-Control": "public, max-age=604800"})
+                return self.not_found()
+            if path == "/sw.js":
+                fp = BASE / "assets" / "sw.js"
+                if fp.exists():
+                    return self.send_html(fp.read_bytes(), headers={
+                        "Content-Type": "application/javascript",
+                        "Service-Worker-Allowed": "/"})
                 return self.not_found()
             if path == "/static/app.js":
                 return self.send_html(JS, headers={"Content-Type": "application/javascript; charset=utf-8"})
