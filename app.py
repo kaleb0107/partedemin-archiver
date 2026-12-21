@@ -157,6 +157,59 @@ def _pdf_de_imagens(imagens, out, max_w=1800, quality=80, embed_max=1_200_000):
     out.write(f"trailer\n<< /Size {total} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF".encode())
     return len(paginas), capa
 
+def epub_para_pdf(data):
+    """EPUB -> PDF de texto (capitulos na ordem do spine)."""
+    import xml.etree.ElementTree as ET
+    z = zipfile.ZipFile(io.BytesIO(data))
+    nomes = z.namelist()
+    opf = next((n for n in nomes if n.lower().endswith(".opf")), None)
+    ordem = []
+    if opf:
+        try:
+            root = ET.fromstring(z.read(opf))
+            ns = {"o": "http://www.idpf.org/2007/opf"}
+            base = opf.rsplit("/", 1)[0] + "/" if "/" in opf else ""
+            itens = {i.get("id"): i.get("href") for i in root.findall(".//o:item", ns)}
+            for ref in root.findall(".//o:itemref", ns):
+                href = itens.get(ref.get("idref"))
+                if href: ordem.append(base + href.split("#")[0])
+        except Exception:
+            ordem = []
+    if not ordem:
+        ordem = sorted(n for n in nomes if n.lower().endswith((".xhtml", ".html", ".htm")))
+    paragrafos = []
+    for nome in ordem[:400]:
+        try: bruto = z.read(nome).decode("utf-8", "ignore")
+        except Exception: continue
+        bruto = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", bruto)
+        bruto = re.sub(r"(?i)</(p|h[1-6]|div|li|br)>", "\n\n", bruto)
+        texto = html.unescape(re.sub(r"<[^>]+>", " ", bruto))
+        for par in texto.split("\n"):
+            par = " ".join(par.split())
+            if par: paragrafos.append(par)
+    if not paragrafos:
+        raise ValueError("não consegui ler o texto deste EPUB")
+    import fitz
+    doc = fitz.open()
+    pagina = doc.new_page(width=420, height=595)
+    y = 48
+    for par in paragrafos[:6000]:
+        linhas = []
+        atual = ""
+        for palavra in par.split():
+            if len(atual) + len(palavra) > 62:
+                linhas.append(atual); atual = palavra
+            else:
+                atual = (atual + " " + palavra).strip()
+        if atual: linhas.append(atual)
+        for linha in linhas:
+            if y > 545:
+                pagina = doc.new_page(width=420, height=595); y = 48
+            pagina.insert_text((42, y), linha, fontsize=11, fontname="tiro")
+            y += 16
+        y += 8
+    return doc.tobytes()
+
 def converter_cbr_pdf(fname, data, out_path=None):
     """Converte CBR/CBZ em PDF. Com out_path, grava direto no arquivo
     (retorna (None, paginas, capa)); sem, retorna (bytes, paginas, capa)."""
@@ -1248,7 +1301,7 @@ def page_book(conn, slug):
         f'<a class="btn" href="/download/livro/{f["id"]}">↓ Baixar {esc(f["format"])}'
         f' <small>({human_size(f["size"])})</small></a>'
         + (f' <a class="btn ghost" href="/ler/{b["slug"]}">📖 Ler online</a>'
-           if f["format"] == "PDF" else "")
+           if f["format"] in ("PDF", "EPUB") else "")
         + (f' <a class="btn ghost" href="/kindle/{b["slug"]}">📱 Versão leve p/ Kindle (&lt;50 MB)</a>'
            if f["format"] == "PDF" and f["size"] > 45 * 1024 * 1024 else "")
         + '</p>' for f in files) \
@@ -1295,8 +1348,9 @@ def page_authors(conn):
 def page_reader(conn, slug):
     b = conn.execute(BOOK_SELECT + " WHERE b.slug=?", (slug,)).fetchone()
     if not b: return None
-    f = conn.execute("""SELECT f.* FROM book_files bf JOIN files f ON f.id=bf.file_id
-        WHERE bf.book_id=? AND bf.format='PDF' LIMIT 1""", (b["id"],)).fetchone()
+    f = conn.execute("""SELECT f.*, bf.format bf_format FROM book_files bf JOIN files f ON f.id=bf.file_id
+        WHERE bf.book_id=? AND bf.format IN ('PDF','EPUB')
+        ORDER BY CASE bf.format WHEN 'PDF' THEN 0 ELSE 1 END LIMIT 1""", (b["id"],)).fetchone()
     if not f: return None
     conn.execute("UPDATE books SET reads=reads+1 WHERE id=?", (b["id"],)); conn.commit()
     body = f"""<section class="reader">
@@ -1371,7 +1425,7 @@ async function mostrar(n) {{
   // limpa cache longe da pagina atual
   Object.keys(cache).forEach(k => {{ if (Math.abs(k - atual) > 4) delete cache[k]; }});
 }}
-pdfjsLib.getDocument({{url: "/ler-arquivo/{f['id']}", rangeChunkSize: 131072}}).promise
+pdfjsLib.getDocument({{url: "{'/ler-epub/' + b['slug'] if f['bf_format'] == 'EPUB' else '/ler-arquivo/' + str(f['id'])}", rangeChunkSize: 131072}}).promise
   .then(d => {{ pdf = d; mostrar(atual); }})
   .catch(() => {{ document.getElementById("loading").textContent =
     "Não consegui abrir o leitor. Tente baixar o PDF na página do livro."; }});
@@ -1672,14 +1726,14 @@ def page_converter(msg="", error=False, resultado=None):
 <p style="color:var(--muted);font-size:14px">O arquivo convertido fica guardado por 24 horas.
 Ao enviar para a biblioteca, o título já vem preenchido e a busca inteligente completa
 capa, autor e sinopse.</p>"""
-    body = f"""<section><h2>Converter CBR/CBZ para PDF</h2>
+    body = f"""<section><h2>Converter CBR/CBZ/EPUB para PDF</h2>
 <p style="color:var(--muted);max-width:680px">Tem uma HQ ou mangá em <strong>.cbr</strong> ou
 <strong>.cbz</strong>? A gente transforma em PDF aqui mesmo, sem instalar nada.
 Depois você pode baixar, ler na hora ou enviar direto para a biblioteca.</p>
 {f'<div class="notice {"error" if error else "ok"}">{esc(msg)}</div>' if msg else ''}
 {bloco}
 <form class="form" id="form-converter" method="post" action="/converter" enctype="multipart/form-data">
-<label for="hqfile">Arquivo CBR ou CBZ * (até 500 MB)</label>
+<label for="hqfile">Arquivo CBR, CBZ ou EPUB * (até 500 MB)</label>
 <input id="hqfile" name="hqfile" type="file" accept="*/*" required>
 <div id="conv-prog" style="display:none;margin:14px 0">
 <div style="background:#26282f;border-radius:8px;height:22px;overflow:hidden">
@@ -2198,6 +2252,8 @@ class Handler(BaseHTTPRequestHandler):
             if m:
                 page = page_reader(conn, m.group(1))
                 return self.send_html(page) if page else self.not_found()
+            m = re.match(r"^/ler-epub/([\w-]+)$", path)
+            if m: return self.serve_epub_pdf(conn, m.group(1))
             m = re.match(r"^/ler-arquivo/(\d+)$", path)
             if m: return self.serve_reader_file(conn, int(m.group(1)))
             m = re.match(r"^/arquivo/(\d+)$", path)
@@ -2274,6 +2330,22 @@ class Handler(BaseHTTPRequestHandler):
             'Content-Type': 'application/pdf',
             'Content-Disposition': "attachment; filename*=UTF-8''" + nome})
 
+    def serve_epub_pdf(self, conn, slug):
+        b = conn.execute("SELECT id FROM books WHERE slug=?", (slug,)).fetchone()
+        if not b: return self.not_found()
+        f = conn.execute("""SELECT f.* FROM book_files bf JOIN files f ON f.id=bf.file_id
+            WHERE bf.book_id=? AND bf.format='EPUB' LIMIT 1""", (b["id"],)).fetchone()
+        if not f: return self.not_found()
+        cache = DATA / "epub-cache"; cache.mkdir(parents=True, exist_ok=True)
+        destino = cache / f"{f['id']}.pdf"
+        if not destino.exists():
+            bruto = (urllib.request.urlopen(s3_presigned(f["stored_name"][3:], 600), timeout=120).read() if f["stored_name"].startswith("s3/") and S3_ON else (UPLOADS / "livros" / f["stored_name"]).read_bytes())
+            if not bruto: return self.not_found()
+            try: destino.write_bytes(epub_para_pdf(bruto))
+            except Exception: return self.not_found()
+        data = destino.read_bytes()
+        return self.send_html(data, headers={"Content-Type": "application/pdf",
+            "Accept-Ranges": "bytes"})
     def serve_reader_file(self, conn, file_id):
         """Entrega o PDF em pedaços (Range) pro leitor abrir sem baixar tudo."""
         row = conn.execute("SELECT * FROM files WHERE id=?", (file_id,)).fetchone()
@@ -2485,7 +2557,14 @@ class Handler(BaseHTTPRequestHandler):
         titulo = Path(fname).stem.replace("_", " ").replace("-", " ").strip()[:160] or "HQ convertida"
         destino = CONV_DIR / (token + ".pdf")
         try:
-            _none, paginas, capa = converter_cbr_pdf(fname, data, out_path=destino)
+            if Path(fname).suffix.lower() == ".epub":
+                pdf_bytes = epub_para_pdf(data)
+                destino.write_bytes(pdf_bytes)
+                import fitz as _fitz
+                paginas = len(_fitz.open(stream=pdf_bytes, filetype="pdf"))
+                capa = None
+            else:
+                _none, paginas, capa = converter_cbr_pdf(fname, data, out_path=destino)
         except ValueError as e:
             destino.unlink(missing_ok=True)
             return self.send_html(page_converter(str(e), True), 400)
@@ -2521,7 +2600,14 @@ class Handler(BaseHTTPRequestHandler):
         if not title or not author or not data or not f.get("declaration"):
             return self.send_html(page_contribute(conn,
                 "Preencha título, autor, arquivo e a declaração de autorização.", True), 400)
-        if Path(fname).suffix.lower() in (".cbr", ".cbz") or data[:4] == b"Rar!":
+        if Path(fname).suffix.lower() == ".epub":
+            try:
+                data = epub_para_pdf(data)
+            except Exception:
+                return self.send_html(page_contribute(conn, "Não consegui converter este EPUB.", True), 400)
+            fname = Path(fname).stem + ".pdf"
+            convertido_agora = True
+        elif Path(fname).suffix.lower() in (".cbr", ".cbz") or data[:4] == b"Rar!":
             try:
                 data, _pag, capa_convertida = converter_cbr_pdf(fname, data)
             except ValueError as e:
